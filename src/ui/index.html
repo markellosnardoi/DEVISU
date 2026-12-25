@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src data:; media-src blob: mediastream:; connect-src wss: ws:">
+<title>Devisu</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="home">
+  <section id="mine" class="side">
+    <div id="mine-idle" class="pane">
+      <h1>Fai vedere questo PC</h1>
+      <p class="number" id="my-id">--- --- ---</p>
+      <p>Detta questo numero a chi deve collegarsi. Prima che veda qualcosa dovrai accettare.</p>
+      <button id="copy">Copia numero</button>
+      <p id="net" class="foot" role="status">Connessione in corso…</p>
+    </div>
+    <div id="mine-ask" class="pane" role="alertdialog" aria-labelledby="ask-title" hidden>
+      <h1 id="ask-title"></h1>
+      <p class="number" id="ask-code"></p>
+      <p>Fatti leggere il codice di conferma al telefono. Se è diverso, o non aspettavi nessuno, rifiuta.</p>
+      <label><input type="checkbox" id="ask-control" checked> Può usare mouse e tastiera</label>
+      <div class="row"><button id="reject">Rifiuta</button><button id="accept" class="strong">Accetta</button></div>
+    </div>
+    <div id="mine-live" class="pane" hidden>
+      <h1 id="live-title"></h1>
+      <p id="live-text"></p>
+      <button id="stop" class="strong">Interrompi</button>
+    </div>
+  </section>
+
+  <section id="other" class="side">
+    <form id="call" class="pane">
+      <h2><label for="peer-id">Collegati a un altro PC</label></h2>
+      <input id="peer-id" class="number" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="000 000 000" maxlength="11">
+      <p>Scrivi il numero che appare sull'altro PC.</p>
+      <button id="connect" class="strong">Collegati</button>
+      <p id="error" class="foot" role="alert"></p>
+    </form>
+    <div id="calling" class="pane" hidden>
+      <h2 id="calling-title"></h2>
+      <p class="number" id="calling-code"></p>
+      <p id="calling-text"></p>
+      <button id="cancel">Annulla</button>
+    </div>
+  </section>
+</main>
+
+<div id="viewer" hidden>
+  <header id="tools">
+    <strong id="viewer-name"></strong>
+    <span id="viewer-state" role="status"></span>
+    <select id="screens" aria-label="Schermo da vedere" hidden></select>
+    <button id="full">Schermo intero</button>
+    <button id="hangup" class="strong">Disconnetti</button>
+  </header>
+  <video id="video" autoplay muted playsinline tabindex="0"></video>
+</div>
+
+<script src="../../node_modules/mqtt/dist/mqtt.min.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,60 @@
+/* Due metà = due PC. La metà di questo PC diventa ambra quando qualcuno entra o chiede di entrare. */
+:root {
+  --petrol: #0f4c5c;
+  --ink: #10272e;
+  --mist: #e3ecec;
+  --white: #ffffff;
+  --amber: #f2a93b;
+  --brick: #a32a1c;
+  --digits: Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif;
+}
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; color: var(--ink); background: var(--petrol); overflow: hidden; user-select: none; }
+
+#home { display: grid; grid-template-columns: 1fr 1fr; height: 100%; }
+.side { padding: 56px 44px 32px; }
+.pane { display: flex; flex-direction: column; align-items: flex-start; gap: 18px; height: 100%; }
+.pane p:not(.number) { max-width: 36ch; }
+#mine { background: var(--petrol); color: var(--white); transition: background-color .25s, color .25s; }
+#mine.alert { background: var(--amber); color: var(--ink); }
+#other { background: var(--mist); }
+
+h1, h2 { font: 600 21px/1.25 var(--digits); min-height: 2.5em; display: flex; align-items: flex-end; overflow-wrap: anywhere; }
+.number { font: 300 50px/1.15 var(--digits); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#my-id, #ask-code, #calling-code { user-select: text; }
+input.number { width: 100%; padding: 0; color: var(--ink); background: none; border: 0; border-bottom: 3px solid var(--petrol); border-radius: 0; }
+input.number::placeholder { color: #8ba5a7; }
+input.number:focus { outline: 0; border-color: var(--amber); }
+.foot { margin-top: auto; font-size: 14px; }
+#error { color: var(--brick); font-weight: 600; min-height: 3em; }
+.row { display: flex; gap: 12px; }
+label { display: flex; gap: 8px; align-items: center; }
+input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--ink); }
+
+button { font: 600 15px/1 "Segoe UI Variable Text", "Segoe UI", sans-serif; padding: 13px 20px; color: inherit; background: none; border: 2px solid currentColor; border-radius: 4px; cursor: pointer; }
+button.strong { background: var(--ink); border-color: var(--ink); color: var(--white); }
+#connect { background: var(--petrol); border-color: var(--petrol); }
+button:hover { filter: brightness(1.15); }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+.alert :focus-visible, #bar :focus-visible { outline-color: var(--white); }
+
+#viewer { display: flex; flex-direction: column; height: 100%; background: #000; }
+#tools { display: flex; align-items: center; gap: 12px; padding: 6px 12px; background: var(--petrol); color: var(--white); }
+#tools strong { font-family: var(--digits); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#viewer-state { margin-right: auto; font-size: 14px; white-space: nowrap; }
+#tools button, #tools select { padding: 8px 14px; font-size: 14px; white-space: nowrap; }
+#tools select { font-family: inherit; color: var(--ink); background: var(--mist); border: 0; border-radius: 4px; }
+#video { flex: 1; min-height: 0; width: 100%; object-fit: contain; outline: 0; }
+/* Il puntatore dell'altro PC è già nel video: qui basta un punto. */
+#video.control { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle cx='6' cy='6' r='4' fill='%23f2a93b' stroke='%23000'/%3E%3C/svg%3E") 6 6, crosshair; }
+/* A schermo intero la barra scende passando sulla linguetta in alto al centro. */
+:fullscreen #tools { position: fixed; z-index: 1; top: 0; left: 50%; max-width: 90vw; border-radius: 0 0 6px 6px; transform: translate(-50%, calc(-100% + 5px)); transition: transform .15s; }
+:fullscreen #tools:hover, :fullscreen #tools:focus-within { transform: translate(-50%, 0); }
+
+#bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 6px 0 16px; background: var(--amber); -webkit-app-region: drag; }
+#bar span { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bar button { padding: 10px 14px; -webkit-app-region: no-drag; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

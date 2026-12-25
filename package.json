@@ -1,0 +1,46 @@
+{
+  "name": "devisu",
+  "productName": "Devisu",
+  "version": "1.0.0",
+  "description": "Desktop remoto essenziale, da PC a PC",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/e2e.js && electron test/input.js",
+    "dist": "electron-builder --win portable"
+  },
+  "dependencies": {
+    "koffi": "^3.5.1",
+    "mqtt": "^5.18.1"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "author": "Devisu",
+  "build": {
+    "appId": "it.devisu.app",
+    "productName": "Devisu",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "icon": "build/icon.png"
+    },
+    "portable": {
+      "artifactName": "Devisu.exe"
+    },
+    "electronLanguages": [
+      "it",
+      "en-US"
+    ]
+  }
+}

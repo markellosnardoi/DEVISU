@@ -1,0 +1,155 @@
+const {
+  app, BrowserWindow, Menu, clipboard, desktopCapturer, ipcMain, powerSaveBlocker, screen, session,
+} = require('electron');
+const { randomInt } = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const input = require('./input');
+
+// Un secondo profilo permette di aprire due istanze sullo stesso PC (test).
+if (process.env.DEVISU_PROFILE) app.setPath('userData', path.resolve(process.env.DEVISU_PROFILE));
+// Indirizzi locali reali invece dei nomi .local: necessari per collegarsi in LAN.
+// Viaggiano solo nei messaggi cifrati e solo dopo che la richiesta è stata accettata.
+app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
+
+const DEFAULTS = {
+  brokers: ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'],
+  iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }],
+};
+
+let win = null;
+let bar = null;
+let hosting = null; // { control }
+let sharedDisplay = null;
+let blocker = null;
+
+function loadConfig() {
+  const file = path.join(app.getPath('userData'), 'config.json');
+  let cfg = {};
+  if (fs.existsSync(file)) {
+    try { cfg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch (e) {
+      fs.copyFileSync(file, file + '.errato'); // non perdere una configurazione scritta a mano
+      console.error('config.json non leggibile, copiato in config.json.errato:', e.message);
+    }
+  }
+  if (!/^\d{9}$/.test(cfg.id || '')) {
+    cfg.id = String(randomInt(100_000_000, 1_000_000_000));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(cfg, null, 2));
+  }
+  return { ...DEFAULTS, ...cfg };
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 900, height: 540, minWidth: 760, minHeight: 500, title: 'Devisu', show: false,
+    backgroundColor: '#0f4c5c',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, backgroundThrottling: false },
+  });
+  win.once('ready-to-show', () => win.show());
+  win.on('closed', () => { win = null; app.quit(); });
+  win.loadFile(path.join(__dirname, 'ui', 'index.html'));
+}
+
+function updateArea() {
+  const d = screen.getAllDisplays().find((x) => String(x.id) === sharedDisplay);
+  input.setArea(d ? screen.dipToScreenRect(null, d.bounds) : null);
+}
+
+function openBar(name, control) {
+  const { workArea } = screen.getPrimaryDisplay();
+  const width = 480, height = 48;
+  bar = new BrowserWindow({
+    width, height, x: Math.round(workArea.x + (workArea.width - width) / 2), y: workArea.y,
+    frame: false, resizable: false, maximizable: false, minimizable: false, skipTaskbar: true,
+    alwaysOnTop: true, show: false, title: 'Devisu', backgroundColor: '#f2a93b',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true },
+  });
+  bar.setAlwaysOnTop(true, 'screen-saver');
+  bar.on('closed', () => { bar = null; });
+  bar.once('ready-to-show', () => bar?.showInactive());
+  bar.loadFile(path.join(__dirname, 'ui', 'bar.html'), { query: { name, control: control ? '1' : '' } });
+}
+
+function stopHosting() {
+  input.releaseAll();
+  hosting = null;
+  sharedDisplay = null;
+  input.setArea(null);
+  bar?.destroy();
+  bar = null;
+  if (blocker !== null) powerSaveBlocker.stop(blocker);
+  blocker = null;
+}
+
+// Solo la finestra principale può usare i comandi sensibili.
+const fromMain = (e) => win && e.sender === win.webContents;
+const handle = (name, fn) => ipcMain.handle(name, (e, ...a) => {
+  if (!fromMain(e)) throw new Error('non consentito');
+  return fn(...a);
+});
+const on = (name, fn) => ipcMain.on(name, (e, ...a) => { if (fromMain(e)) fn(...a); });
+
+function wireIpc(config) {
+  handle('info', () => ({
+    id: config.id, brokers: config.brokers, iceServers: config.iceServers,
+    name: `${os.userInfo().username} su ${os.hostname()}`,
+  }));
+  handle('displays', () => {
+    const primary = screen.getPrimaryDisplay().id;
+    return screen.getAllDisplays()
+      .sort((a, b) => (b.id === primary) - (a.id === primary))
+      .map((d, i) => ({ id: String(d.id), label: `Schermo ${i + 1}` }));
+  });
+  handle('capture', async (displayId) => {
+    if (!hosting) throw new Error('nessuna sessione');
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    const src = sources.find((s) => s.display_id === displayId) || (sources.length === 1 && sources[0]);
+    if (!src) throw new Error('schermo non trovato');
+    if (!hosting) throw new Error('sessione terminata');
+    input.releaseAll();
+    sharedDisplay = displayId;
+    updateArea();
+    return src.id;
+  });
+  handle('host-start', ({ name, control }) => {
+    stopHosting();
+    hosting = { control: control === true };
+    blocker = powerSaveBlocker.start('prevent-display-sleep');
+    openBar(String(name).slice(0, 80), hosting.control);
+    win.setAlwaysOnTop(false);
+    win.minimize();
+  });
+  on('host-stop', stopHosting);
+  on('input', (msg) => { if (hosting?.control) input.handle(msg); });
+  on('attention', (want) => {
+    win.setAlwaysOnTop(!!want);
+    win.flashFrame(!!want);
+    if (want) { if (win.isMinimized()) win.restore(); win.show(); }
+  });
+  on('viewing', (yes) => { if (yes) win.maximize(); else win.unmaximize(); });
+  on('copy', (text) => clipboard.writeText(String(text)));
+  ipcMain.on('bar-stop', (e) => { if (bar && e.sender === bar.webContents) win?.webContents.send('stop'); });
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+  app.on('web-contents-created', (_, wc) => {
+    wc.on('will-navigate', (e) => e.preventDefault());
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  });
+  app.on('will-quit', () => input.releaseAll());
+  app.whenReady().then(() => {
+    Menu.setApplicationMenu(null); // niente scorciatoie locali: Ctrl+W, Ctrl+R... vanno all'altro PC
+    const allowed = new Set(['media', 'display-capture', 'fullscreen', 'keyboardLock']);
+    session.defaultSession.setPermissionRequestHandler((_, perm, cb) => cb(allowed.has(perm)));
+    session.defaultSession.setPermissionCheckHandler((_, perm) => allowed.has(perm));
+    for (const ev of ['display-metrics-changed', 'display-added', 'display-removed']) {
+      screen.on(ev, () => { if (hosting) updateArea(); });
+    }
+    wireIpc(loadConfig());
+    createWindow();
+  });
+}
