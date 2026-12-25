@@ -1,6 +1,7 @@
 // Prova completa con due istanze vere su questo PC, attraverso i broker pubblici.
 // Muove il puntatore per un istante e poi lo rimette dov'era. Uso: npm test [-- exe]
-// Due parti indipendenti (richiesta, sessione) girano in parallelo, ognuna con le sue istanze.
+// Le parti sono indipendenti e girano in parallelo, ognuna con le sue istanze. Solo 'sessione' muove il puntatore.
+// Una parte sola: E2E_PART=visione node test/e2e.js
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -13,6 +14,19 @@ const GetCursorPos = user32.func('bool __stdcall GetCursorPos(_Out_ POINT *p)');
 const SetCursorPos = user32.func('bool __stdcall SetCursorPos(int x, int y)');
 user32.func('bool __stdcall SetProcessDpiAwarenessContext(intptr_t ctx)')(-4); // pixel fisici, come l'app
 const cursor = () => { const p = {}; GetCursorPos(p); return p; };
+
+// Una finestra di Devisu di quel processo è ridotta a icona?
+const FindWindowEx = user32.func('intptr_t __stdcall FindWindowExW(intptr_t parent, intptr_t after, str16 cls, str16 title)');
+const GetWindowThreadProcessId = user32.func('uint32 __stdcall GetWindowThreadProcessId(intptr_t h, _Out_ uint32 *pid)');
+const IsIconic = user32.func('bool __stdcall IsIconic(intptr_t h)');
+function minimized(pid) {
+  for (let h = 0; (h = FindWindowEx(0, h, null, 'Devisu'));) {
+    const owner = [0];
+    GetWindowThreadProcessId(h, owner);
+    if (owner[0] === pid && IsIconic(h)) return true;
+  }
+  return false;
+}
 
 const PART = process.env.E2E_PART;
 const exe = process.argv[2] || require('electron');
@@ -67,8 +81,8 @@ async function attach(target) {
   };
 }
 
-async function start(name, port) {
-  const p = spawn(exe, [...args, `--remote-debugging-port=${port}`], {
+async function start(name, port, extra = []) {
+  const p = spawn(exe, [...extra, ...args, `--remote-debugging-port=${port}`], {
     env: { ...process.env, DEVISU_PROFILE: path.join(root, name) }, stdio: ['ignore', 'ignore', 'pipe'],
   });
   p.stderr.on('data', (d) => { if (/Error|errato/.test(d)) console.log(`  [${name}]`, String(d).trim()); });
@@ -77,6 +91,7 @@ async function start(name, port) {
   const page = await until(async () => (await targets()).find((t) => t.url.endsWith('index.html')), 40000, 'avvio ' + name);
   const c = await attach(page);
   c.targets = targets;
+  c.pid = p.pid;
   await until(async () => (await c.text('net')).startsWith('Pronto'), 20000, 'rete ' + name);
   return c;
 }
@@ -85,26 +100,189 @@ async function dial(viewer, number) {
   await viewer.js(`document.getElementById('peer-id').value = '${number}'; document.getElementById('call').requestSubmit()`);
 }
 
+async function addContact(c, number, name) {
+  await c.js(`document.getElementById('peer-id').value = '${number}'`);
+  await c.click('save');
+  await c.js(`document.getElementById('edit-name').value = ${JSON.stringify(name)}; document.getElementById('edit').requestSubmit()`);
+  await until(() => c.shown('contacts'), 5000, 'rubrica');
+}
+
+// Chi chiama conferma il codice, poi chi condivide può accettare.
+async function confirm(host, viewer) {
+  await until(() => host.shown('mine-ask'), 15000, 'richiesta');
+  await until(() => viewer.shown('match'), 8000, 'codice');
+  await viewer.click('match');
+  await until(() => host.js(`!document.getElementById('accept').disabled`), 8000, 'conferma');
+}
+
 async function richiesta() {
   const [host, viewer] = await Promise.all([start('host', 9411), start('viewer', 9412)]);
   const number = (await host.text('my-id')).replace(/ /g, '');
   check('numero di 9 cifre', /^\d{9}$/.test(number));
   await host.shot('home');
 
-  await dial(viewer, number);
+  // La prima chiamata parte dalla rubrica. Il nome non deve diventare HTML.
+  const nick = 'PC <b>Mario</b>';
+  await addContact(viewer, number, nick);
+  const row = () => viewer.js(`[...document.querySelectorAll('#contacts li')].map((li) => [...li.querySelectorAll('.call span')].map((x) => x.textContent))`);
+  check('numero salvato in rubrica', JSON.stringify(await row()) === JSON.stringify([[nick, number.replace(/(\d{3})(?=\d)/g, '$1 ')]]), JSON.stringify(await row()));
+  await viewer.shot('rubrica');
+  await viewer.click('save');
+  check('un numero già salvato si apre in modifica', await viewer.shown('edit-remove'));
+  await viewer.shot('rubrica-modifica');
+  await viewer.click('edit-cancel');
+  await viewer.js(`document.querySelector('#contacts .call').click()`);
+  check('chiamata con il nome della rubrica', (await viewer.text('calling-title')).includes(nick), await viewer.text('calling-title'));
   await until(() => host.shown('mine-ask'), 15000, 'richiesta');
   const [a, b] = [await host.text('ask-code'), await viewer.text('calling-code')];
   check('codici di conferma uguali', a === b && /^\d{3} \d{3}$/.test(a));
   check('il fuoco è su Rifiuta', await host.js('document.activeElement.id') === 'reject');
   await Promise.all([host.shot('richiesta'), viewer.shot('attesa')]);
+  check('prima della conferma: niente nome e Accetta spento',
+    (await host.text('ask-title')).startsWith('Qualcuno') && await host.js(`document.getElementById('accept').disabled`));
+  await confirm(host, viewer);
+  check('dopo la conferma: nome visibile', !(await host.text('ask-title')).startsWith('Qualcuno'), await host.text('ask-title'));
+  await Promise.all([host.shot('confermata'), viewer.shot('confermata-attesa')]);
   await host.click('reject');
   await until(async () => (await viewer.text('error')).includes('rifiutata'), 8000, 'rifiuto');
   check('rifiuto comunicato', true);
 
-  await sleep(1600);
+  await sleep(1600); // oltre l'intervallo minimo, ma dentro la pausa dopo un rifiuto
+  await dial(viewer, number);
+  await until(async () => (await viewer.text('error')).includes('occupato'), 8000, 'pausa');
+  check('pausa dopo un rifiuto', !(await host.shown('mine-ask')), await host.text('net'));
+  await host.shot('pausa');
+
+  await host.click('receive');
+  await dial(viewer, number);
+  await until(async () => (await viewer.text('error')).startsWith('Nessuna risposta'), 13000, 'non ricevere');
+  check('richieste spente: nessuna risposta', !(await host.shown('mine-ask')), await host.text('net'));
+  await host.click('receive');
+  await dial(viewer, number);
+  await until(() => host.shown('mine-ask'), 15000, 'riaccese');
+  check('riaccendere toglie la pausa', true);
+  await viewer.click('cancel');
+  await until(() => host.shown('mine-idle'), 8000, 'annullata');
+
   await dial(viewer, number === '100000001' ? '100000002' : '100000001');
   await until(async () => (await viewer.text('error')).startsWith('Nessuna risposta'), 13000, 'numero assente');
   check('numero assente segnalato', true);
+
+  await viewer.js(`document.querySelector('#contacts .link').click()`);
+  await viewer.click('edit-remove');
+  check('eliminare chiede conferma', await viewer.shown('edit') && (await row()).length === 1, await viewer.text('edit-remove'));
+  await viewer.click('edit-remove');
+  await until(() => viewer.shown('call'), 5000, 'voce eliminata');
+  check('voce eliminata dalla rubrica', (await row()).length === 0 && (await viewer.js('window.devisu.contacts()')).length === 0);
+}
+
+// Un impostore risponde al posto dell'altro PC: finché il codice non è confermato non deve ricevere nulla.
+async function impostore() {
+  globalThis.window = { mqtt: require('mqtt') };
+  const { Signal, Handshake, hostTopic, viewerTopic } = await import('../src/ui/link.js');
+  const viewer = await start('viewer', 9432);
+  const brokers = await viewer.js('window.devisu.info().then((i) => i.brokers)');
+  const name = await viewer.js('window.devisu.info().then((i) => i.name)');
+  await viewer.js(`(() => { const R = RTCPeerConnection; window.peers = 0;
+    window.RTCPeerConnection = function (c) { window.peers++; return new R(c); }; })()`);
+  // Un'offerta vera, così il rifiuto non dipende da un SDP sbagliato.
+  const sdp = await viewer.js(`(async () => { const pc = new RTCPeerConnection(); pc.createDataChannel('x');
+    const o = await pc.createOffer(); pc.close(); window.peers = 0; return o.sdp; })()`);
+
+  const signal = new Signal(brokers, () => {});
+  const number = String(100_000_000 + Math.floor(Math.random() * 900_000_000));
+  const received = [];
+  let sid, commit, box, hs;
+  await signal.listen(hostTopic(number), async (msg) => {
+    if (msg.t === 'req') {
+      ({ sid, commit } = msg);
+      hs = await Handshake.create();
+      signal.send(viewerTopic(sid), { t: 'chal', pub: hs.pubText, nonce: hs.nonceText });
+    } else if (msg.t === 'reveal') {
+      const done = await hs.finish('host', msg.pub, msg.nonce, commit);
+      received.push(await done.box.open(msg));
+      signal.send(viewerTopic(sid), { t: 'box', sid, ...(await done.box.seal({ k: 'offer', sdp, name: 'Impostore', control: true })) });
+      box = done.box;
+    } else if (msg.t === 'box' && box) received.push(await box.open(msg));
+  });
+  await dial(viewer, number);
+  await until(() => box, 15000, 'impostore contattato');
+  await sleep(3000);
+  check('impostore: nessun nome', received.length > 0 && !JSON.stringify(received).includes(JSON.stringify(name).slice(1, -1)), JSON.stringify(received));
+  check('impostore: nessuna risposta né indirizzo IP', !received.some((m) => ['answer', 'ice', 'confirm'].includes(m?.k)));
+  check('impostore: collegamento mai avviato', await viewer.js('window.peers') === 0 && !(await viewer.shown('video')));
+  check('chi chiama vede il codice da confrontare', await viewer.shown('match'));
+  await viewer.click('cancel');
+  await until(() => received.some((m) => m?.k === 'bye'), 8000, 'annullamento');
+  check('annullando arriva solo la chiusura', received.at(-1).k === 'bye');
+  for (const c of signal.clients) c.end(true);
+}
+
+// Sessioni in sola visione: errori, barra e monitor, senza toccare il puntatore.
+async function visione() {
+  const [host, viewer] = await Promise.all([start('host', 9441, ['--inspect=9443']), start('viewer', 9442)]);
+  const number = (await host.text('my-id')).replace(/ /g, '');
+  const accept = async () => {
+    await sleep(1600);
+    await dial(viewer, number);
+    await confirm(host, viewer);
+    await host.js(`document.getElementById('ask-control').checked = false`);
+    await host.click('accept');
+  };
+  const hasBar = async () => (await host.targets()).some((t) => t.url.includes('bar.html'));
+
+  // Senza relay e con soli candidati relay il collegamento non può riuscire.
+  for (const c of [host, viewer]) {
+    await c.js(`(() => { const R = RTCPeerConnection; window.R = R;
+      window.RTCPeerConnection = function (c) { return new R({ ...c, iceServers: [], iceTransportPolicy: 'relay' }); }; })()`);
+  }
+  await accept();
+  await until(hasBar, 8000, 'barra');
+  await sleep(1000);
+  check('durante il tentativo la finestra resta aperta', !minimized(host.pid) && await host.shown('mine-live'), await host.text('live-title'));
+  await host.shot('tentativo');
+  await until(async () => (await host.text('error')).length > 0, 30000, 'errore a chi condivide');
+  check('errore visibile a chi condivide', !minimized(host.pid) && await host.shown('error'), await host.text('error'));
+  check('barra chiusa dopo l\'errore', !(await hasBar()));
+  for (const c of [host, viewer]) await c.js('window.RTCPeerConnection = window.R; 0');
+
+  await host.js(`(() => { const m = navigator.mediaDevices, g = m.getUserMedia.bind(m); window.tracks = [];
+    m.getUserMedia = async (c) => { const st = await g(c); window.tracks.push(st.getVideoTracks()[0]); return st; }; })()`);
+  await addContact(viewer, number, 'PC ufficio');
+  await accept();
+  await until(() => viewer.js(`document.getElementById('video').videoWidth`), 25000, 'video');
+  await until(() => minimized(host.pid), 5000, 'finestra ridotta');
+  check('collegati: finestra ridotta a icona', true, await host.text('live-title'));
+  check('nome della rubrica durante la sessione', (await viewer.text('viewer-name')).startsWith('PC ufficio · '), await viewer.text('viewer-name'));
+
+  // Cattura interrotta da sola: si riprende.
+  await sleep(2200);
+  await host.js(`tracks[0].stop(); tracks[0].dispatchEvent(new Event('ended')); 0`);
+  await until(() => host.js('tracks.length === 2 && tracks[1].readyState === "live"'), 8000, 'nuova cattura');
+  check('cattura ripresa dopo un\'interruzione', await viewer.shown('video'));
+
+  // Monitor aggiunto e tolto, simulato nel processo principale.
+  const [node] = await fetch('http://127.0.0.1:9443/json').then((r) => r.json());
+  const main = await attach(node);
+  const inMain = (code) => main.cdp('Runtime.evaluate', { includeCommandLineAPI: true, returnByValue: true,
+    expression: `{ const { screen } = process.mainModule.require('electron'); ${code} }` });
+  const count = () => viewer.js(`document.getElementById('screens').options.length`);
+  const real = await count();
+  await inMain(`globalThis.realDisplays = screen.getAllDisplays; const all = screen.getAllDisplays();
+    screen.getAllDisplays = () => [...all, { ...all[0], id: 999 }]; screen.emit('display-added');`);
+  await until(async () => await count() === real + 1, 5000, 'monitor aggiunto');
+  check('monitor aggiunto durante la sessione', await viewer.shown('screens'));
+  await inMain(`screen.getAllDisplays = globalThis.realDisplays; screen.emit('display-removed');`);
+  await until(async () => await count() === real, 5000, 'monitor tolto');
+  check('monitor tolto durante la sessione', await viewer.shown('video'));
+
+  // Chiudere la barra (come con Alt+F4) deve fermare tutto.
+  const bar = await attach((await host.targets()).find((t) => t.url.includes('bar.html')));
+  await bar.shot('barra');
+  await bar.js('setTimeout(() => window.close(), 50); 0');
+  await until(() => viewer.shown('call'), 8000, 'fine per chi guarda');
+  await until(() => host.shown('mine-idle'), 8000, 'fine per chi condivide');
+  check('chiudere la barra ferma la condivisione', await host.js('tracks.every((t) => t.readyState === "ended")'));
 }
 
 async function sessione() {
@@ -114,7 +292,7 @@ async function sessione() {
   const live = async (control) => {
     await sleep(1600); // intervallo minimo fra due richieste
     await dial(viewer, number);
-    await until(() => host.shown('mine-ask'), 15000, 'richiesta');
+    await confirm(host, viewer);
     await host.js(`document.getElementById('ask-control').checked = ${control}`);
     const t = Date.now();
     await host.click('accept');
@@ -135,6 +313,10 @@ async function sessione() {
   const tools = await viewer.js(`document.getElementById('tools').getBoundingClientRect().height`);
   check('barra strumenti visibile', tools > 30);
 
+  // Le due istanze condividono lo stesso puntatore: quello spostato qui passa sopra la finestra di chi guarda,
+  // che rimanderebbe la nuova posizione all'infinito. Contano solo i movimenti simulati dal test.
+  await viewer.js(`window.echo = 0; for (const t of ['pointermove', 'pointerdown', 'mousedown', 'mouseup', 'wheel'])
+    window.addEventListener(t, (e) => { if (e.isTrusted) { window.echo++; e.stopImmediatePropagation(); } }, true); 0`);
   const before = cursor();
   await drive(0.25, 0.25);
   await sleep(400);
@@ -144,7 +326,7 @@ async function sessione() {
   const p2 = cursor();
   SetCursorPos(before.x, before.y);
   const [w, h] = size.split('x').map(Number);
-  check('il mouse segue', Math.abs(p2.x - p1.x - w / 4) < 4 && Math.abs(p2.y - p1.y - h / 4) < 4, JSON.stringify([p1, p2]));
+  check('il mouse segue', Math.abs(p2.x - p1.x - w / 4) < 4 && Math.abs(p2.y - p1.y - h / 4) < 4, `${JSON.stringify([p1, p2])}, eventi reali ignorati: ${await viewer.js('window.echo')}`);
 
   const f0 = await viewer.js(`document.getElementById('video').getVideoPlaybackQuality().totalVideoFrames`);
   await sleep(3000);
@@ -174,7 +356,7 @@ async function sessione() {
 
 const stopAll = () => { for (const p of procs) p.kill(); };
 if (!PART) {
-  Promise.all(['richiesta', 'sessione'].map((part) => new Promise((ok) => {
+  Promise.all(['richiesta', 'impostore', 'visione', 'sessione'].map((part) => new Promise((ok) => {
     const p = spawn(process.execPath, [__filename, ...process.argv.slice(2)], { env: { ...process.env, E2E_PART: part } });
     let out = '';
     p.stdout.on('data', (x) => { out += x; });
@@ -182,8 +364,8 @@ if (!PART) {
     p.on('close', (code) => { console.log(`== ${part}\n${out}`); ok(code); });
   }))).then((codes) => process.exit(codes.some(Boolean) ? 1 : 0));
 } else {
-  const limit = setTimeout(() => { console.error('ERRORE oltre 80 secondi'); stopAll(); process.exit(1); }, 80000);
-  ({ richiesta, sessione })[PART]().catch((e) => { failed++; console.error('ERRORE', e.message); }).finally(async () => {
+  const limit = setTimeout(() => { console.error('ERRORE oltre 120 secondi'); stopAll(); process.exit(1); }, 120000);
+  ({ richiesta, impostore, visione, sessione })[PART]().catch((e) => { failed++; console.error('ERRORE', e.message); }).finally(async () => {
     clearTimeout(limit);
     stopAll();
     await sleep(1000);

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const input = require('./input');
+const { Contacts } = require('./contacts');
 
 // Un secondo profilo permette di aprire due istanze sullo stesso PC (test).
 if (process.env.DEVISU_PROFILE) app.setPath('userData', path.resolve(process.env.DEVISU_PROFILE));
@@ -20,7 +21,7 @@ const DEFAULTS = {
 
 let win = null;
 let bar = null;
-let hosting = null; // { control }
+let hosting = null; // { name, control, live }
 let sharedDisplay = null;
 let blocker = null;
 
@@ -43,7 +44,7 @@ function loadConfig() {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 900, height: 540, minWidth: 760, minHeight: 500, title: 'Devisu', show: false,
+    width: 900, height: 620, minWidth: 760, minHeight: 560, title: 'Devisu', show: false,
     backgroundColor: '#0f4c5c',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, backgroundThrottling: false },
   });
@@ -57,19 +58,31 @@ function updateArea() {
   input.setArea(d ? screen.dipToScreenRect(null, d.bounds) : null);
 }
 
-function openBar(name, control) {
+function loadBar() {
+  const { name, control, live } = hosting;
+  bar.loadFile(path.join(__dirname, 'ui', 'bar.html'), { query: { name, control: control ? '1' : '', live: live ? '1' : '' } })
+    .catch(() => {}); // interrotto da un caricamento più recente o dalla chiusura
+}
+
+function openBar() {
   const { workArea } = screen.getPrimaryDisplay();
   const width = 480, height = 48;
-  bar = new BrowserWindow({
+  const b = new BrowserWindow({
     width, height, x: Math.round(workArea.x + (workArea.width - width) / 2), y: workArea.y,
     frame: false, resizable: false, maximizable: false, minimizable: false, skipTaskbar: true,
     alwaysOnTop: true, show: false, title: 'Devisu', backgroundColor: '#f2a93b',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true },
   });
-  bar.setAlwaysOnTop(true, 'screen-saver');
-  bar.on('closed', () => { bar = null; });
-  bar.once('ready-to-show', () => bar?.showInactive());
-  bar.loadFile(path.join(__dirname, 'ui', 'bar.html'), { query: { name, control: control ? '1' : '' } });
+  bar = b;
+  b.setAlwaysOnTop(true, 'screen-saver');
+  // Niente condivisione senza barra: se qualcuno la chiude (Alt+F4, anche da remoto) la sessione finisce.
+  b.on('closed', () => {
+    if (bar !== b) return;
+    stopHosting();
+    win?.webContents.send('stop');
+  });
+  b.once('ready-to-show', () => { if (bar === b) b.showInactive(); });
+  loadBar();
 }
 
 function stopHosting() {
@@ -77,8 +90,9 @@ function stopHosting() {
   hosting = null;
   sharedDisplay = null;
   input.setArea(null);
-  bar?.destroy();
-  bar = null;
+  const b = bar;
+  bar = null; // prima di destroy: così 'closed' sa che la chiusura è voluta
+  b?.destroy();
   if (blocker !== null) powerSaveBlocker.stop(blocker);
   blocker = null;
 }
@@ -92,6 +106,10 @@ const handle = (name, fn) => ipcMain.handle(name, (e, ...a) => {
 const on = (name, fn) => ipcMain.on(name, (e, ...a) => { if (fromMain(e)) fn(...a); });
 
 function wireIpc(config) {
+  const contacts = new Contacts(path.join(app.getPath('userData'), 'rubrica.json'));
+  handle('contacts', () => contacts.list);
+  handle('contact-save', (c) => contacts.save(c));
+  handle('contact-remove', (id) => contacts.remove(id));
   handle('info', () => ({
     id: config.id, brokers: config.brokers, iceServers: config.iceServers,
     name: `${os.userInfo().username} su ${os.hostname()}`,
@@ -115,12 +133,20 @@ function wireIpc(config) {
   });
   handle('host-start', ({ name, control }) => {
     stopHosting();
-    hosting = { control: control === true };
+    hosting = { name: String(name).slice(0, 80), control: control === true, live: false };
     blocker = powerSaveBlocker.start('prevent-display-sleep');
-    openBar(String(name).slice(0, 80), hosting.control);
+    openBar();
     win.setAlwaysOnTop(false);
+    win.flashFrame(false);
+  });
+  // La finestra si riduce solo a collegamento riuscito: prima deve poter mostrare un errore.
+  on('host-connected', () => {
+    if (!hosting || hosting.live) return;
+    hosting.live = true;
+    loadBar();
     win.minimize();
   });
+  on('notice', () => { if (win.isMinimized()) win.restore(); win.show(); });
   on('host-stop', stopHosting);
   on('input', (msg) => { if (hosting?.control) input.handle(msg); });
   on('attention', (want) => {
@@ -147,7 +173,11 @@ else {
     session.defaultSession.setPermissionRequestHandler((_, perm, cb) => cb(allowed.has(perm)));
     session.defaultSession.setPermissionCheckHandler((_, perm) => allowed.has(perm));
     for (const ev of ['display-metrics-changed', 'display-added', 'display-removed']) {
-      screen.on(ev, () => { if (hosting) updateArea(); });
+      screen.on(ev, () => {
+        if (!hosting) return;
+        updateArea();
+        win?.webContents.send('displays-changed');
+      });
     }
     wireIpc(loadConfig());
     createWindow();

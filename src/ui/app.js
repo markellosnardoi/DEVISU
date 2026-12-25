@@ -1,8 +1,10 @@
-import { Signal, Handshake, newSid, hostTopic, viewerTopic } from './link.js';
+import { Signal, Handshake, Gate, newSid, hostTopic, viewerTopic } from './link.js';
 
 const $ = (id) => document.getElementById(id);
 const group = (s, n = 3) => s.replace(new RegExp(`(\\d{${n}})(?=\\d)`, 'g'), '$1 ');
 const info = await window.devisu.info();
+let contacts = await window.devisu.contacts();
+const nickname = (id) => contacts.find((c) => c.id === id)?.name;
 
 const HANDSHAKE_MS = 10_000; // scambio di chiavi
 const ANSWER_MS = 60_000;    // attesa di "Accetta"
@@ -14,15 +16,26 @@ const NO_ROUTE = 'I due PC si sono trovati, ma le reti bloccano il collegamento 
 
 // Una sola sessione alla volta, in uscita o in entrata.
 let s = null;
+let editing = null; // voce di rubrica aperta: { old }, old = null se nuova
 let lastRequest = 0;
+const gate = new Gate();
 
-const signal = new Signal(info.brokers, (online) => {
-  $('net').textContent = online ? 'Pronto a ricevere collegamenti' : 'Nessuna connessione a Internet. Riprovo…';
-});
+const signal = new Signal(info.brokers, showNet);
 
 /* ---------- interfaccia ---------- */
 
 $('my-id').textContent = group(info.id);
+
+function showNet() {
+  let text = 'Pronto a ricevere collegamenti';
+  if (!signal.online) text = 'Nessuna connessione a Internet. Riprovo…';
+  else if (!$('receive').checked) text = 'Non ricevi richieste: per gli altri questo PC non risponde.';
+  else if (gate.blocked(Date.now())) {
+    const time = new Date(gate.until).toLocaleTimeString('it', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    text = `Richieste in pausa fino alle ${time}`;
+  }
+  $('net').textContent = text;
+}
 
 function showHome() {
   const host = s?.role === 'host' ? s.phase : null;
@@ -31,14 +44,84 @@ function showHome() {
   $('mine-idle').hidden = host === 'asking' || host === 'live';
   $('mine').classList.toggle('alert', host === 'asking' || host === 'live');
   const calling = s?.role === 'viewer';
-  $('call').hidden = calling;
+  $('call').hidden = calling || !!editing;
+  $('edit').hidden = calling || !editing;
   $('calling').hidden = !calling;
   $('connect').disabled = !!s;
+  $('contacts').inert = !!s;
   $('viewer').hidden = !(calling && s.phase === 'live');
   $('home').hidden = !$('viewer').hidden;
 }
 
 const setError = (t) => { $('error').textContent = t || ''; };
+
+/* ---------- rubrica ---------- */
+
+function showContacts() {
+  $('contacts').hidden = !contacts.length;
+  $('contacts').replaceChildren(...contacts.map(({ id, name }) => {
+    const li = document.createElement('li');
+    const dial = document.createElement('button');
+    dial.type = 'button';
+    dial.className = 'call';
+    dial.title = `Collegati a ${name}`;
+    for (const text of [name, group(id)]) dial.append(Object.assign(document.createElement('span'), { textContent: text }));
+    dial.onclick = () => { peerInput.value = group(id); call(id); };
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'link';
+    edit.textContent = 'Modifica';
+    edit.setAttribute('aria-label', `Modifica ${name}`);
+    edit.onclick = () => openEditor(id);
+    li.append(dial, edit);
+    return li;
+  }));
+}
+
+// Un numero già in rubrica si modifica, altrimenti se ne aggiunge uno nuovo.
+function openEditor(id) {
+  const name = nickname(id);
+  editing = { old: name ? id : null };
+  $('edit-title').textContent = name ? 'Modifica in rubrica' : 'Salva in rubrica';
+  $('edit-id').value = group(id);
+  $('edit-name').value = name || '';
+  $('edit-error').textContent = '';
+  $('edit-remove').hidden = !name;
+  delete $('edit-remove').dataset.sure;
+  $('edit-remove').textContent = 'Elimina dalla rubrica';
+  showHome();
+  $(id.length === 9 ? 'edit-name' : 'edit-id').focus();
+}
+
+function closeEditor() {
+  editing = null;
+  setError('');
+  showContacts();
+  showHome();
+  peerInput.focus();
+}
+
+async function changeContacts(fn) {
+  try { contacts = await fn(); } catch (e) {
+    console.warn('rubrica', e.message);
+    $('edit-error').textContent = 'Non riesco a salvare la rubrica su questo PC.';
+    return;
+  }
+  closeEditor();
+}
+
+function saveContact() {
+  const id = $('edit-id').value.replace(/\D/g, '');
+  const name = $('edit-name').value.trim();
+  const { old } = editing;
+  const fail = (text, field) => { $('edit-error').textContent = text; $(field).focus(); };
+  if (id.length !== 9) return fail('Il numero ha 9 cifre.', 'edit-id');
+  if (id === info.id) return fail('Questo è il numero di questo PC.', 'edit-id');
+  if (id !== old && nickname(id)) return fail(`Questo numero è già in rubrica: ${nickname(id)}.`, 'edit-id');
+  if (!name) return fail('Scrivi un nome.', 'edit-name');
+  peerInput.value = group(id);
+  return changeContacts(() => window.devisu.saveContact({ old, id, name }));
+}
 
 /* ---------- ciclo di vita ---------- */
 
@@ -61,6 +144,12 @@ async function end(ses, { error, tell } = {}) {
   if (ses.role === 'host') {
     window.devisu.hostStop();
     window.devisu.attention(false);
+    if (error) window.devisu.notice();
+    if (ses.phase === 'asking') { // rifiutata, scaduta o ritirata
+      gate.refused(Date.now());
+      showNet();
+      setTimeout(showNet, gate.until - Date.now() + 50);
+    }
   } else {
     signal.unlisten(viewerTopic(ses.sid));
     if (ses.phase === 'live') window.devisu.viewing(false);
@@ -86,8 +175,12 @@ function createPeer(ses) {
     if (s !== ses) return;
     if (pc.connectionState === 'connected') {
       clearTimeout(ses.timer);
-      ses.connected = true;
       if (ses.role === 'viewer') $('viewer-state').textContent = '';
+      else if (!ses.connected) {
+        $('live-title').textContent = `${ses.name} è collegato a questo PC`;
+        window.devisu.hostConnected();
+      }
+      ses.connected = true;
     } else if (pc.connectionState === 'failed') {
       end(ses, { tell: 'bye', error: ses.connected ? 'Collegamento perso.' : NO_ROUTE });
     } else if (pc.connectionState === 'disconnected') {
@@ -130,9 +223,10 @@ function onHostMessage(msg) {
 }
 
 async function onRequest(msg) {
+  if (!$('receive').checked) return; // nessuna risposta: come se Devisu fosse chiuso
   const topic = viewerTopic(msg.sid);
   // L'intervallo minimo impedisce anche di provare a raffica finché il codice non combacia.
-  if (s || Date.now() - lastRequest < 1500) return signal.send(topic, { t: 'busy' });
+  if (s || Date.now() - lastRequest < 1500 || gate.blocked(Date.now())) return signal.send(topic, { t: 'busy' });
   if (typeof msg.commit !== 'string') return;
   lastRequest = Date.now();
   const ses = begin('host', msg.sid);
@@ -151,30 +245,41 @@ async function onReveal(ses, msg) {
   if (s !== ses) return;
   if (hello?.k !== 'hello') return end(ses);
   ses.box = done.box;
-  ses.name = String(hello.name).slice(0, 80);
   ses.phase = 'asking';
-  $('ask-title').textContent = `${ses.name} vuole vedere questo PC`;
+  // Il nome arriva solo quando chi chiama ha confermato il codice: prima non sa con chi parla.
+  $('ask-title').textContent = 'Qualcuno vuole vedere questo PC';
+  $('ask-state').textContent = 'Potrai accettare quando l\'altra persona avrà confermato il codice.';
+  $('accept').disabled = true;
   $('ask-code').textContent = group(done.code);
   $('ask-control').checked = true;
   showHome();
   window.devisu.attention(true);
   $('reject').focus(); // un Invio premuto per caso non deve accettare
-  timer(ses, ANSWER_MS, () => end(ses, { tell: 'reject' }));
+  timer(ses, ANSWER_MS, () => end(ses, { tell: 'late' }));
+}
+
+function onConfirm(ses, m) {
+  ses.name = String(m.name || 'Qualcuno').slice(0, 80);
+  $('ask-title').textContent = `${ses.name} vuole vedere questo PC`;
+  $('ask-state').textContent = 'L\'altra persona ha confermato. Accetta solo se il codice è uguale anche per te.';
+  $('accept').disabled = false;
+  timer(ses, ANSWER_MS, () => end(ses, { tell: 'late' }));
 }
 
 async function accept() {
   const ses = s;
-  if (ses?.role !== 'host' || ses.phase !== 'asking') return;
+  if (ses?.role !== 'host' || ses.phase !== 'asking' || !ses.name) return;
   ses.phase = 'live';
+  gate.reset();
   ses.control = $('ask-control').checked;
-  $('live-title').textContent = `${ses.name} è collegato a questo PC`;
+  $('live-title').textContent = `Collegamento con ${ses.name} in corso…`;
   $('live-text').textContent = ses.control ? 'Vede lo schermo e può usare mouse e tastiera.' : 'Vede solo lo schermo.';
   showHome();
   const pc = createPeer(ses);
   enqueue(ses, async () => {
     await window.devisu.hostStart({ name: ses.name, control: ses.control });
     ses.displays = await window.devisu.displays();
-    const track = await captureScreen(ses, 0);
+    const track = await captureScreen(ses, ses.displays[0].id);
     const ch = pc.createDataChannel('ctrl');
     ses.ch = ch;
     ch.onopen = () => sendScreens(ses);
@@ -190,8 +295,8 @@ async function accept() {
   });
 }
 
-async function captureScreen(ses, index) {
-  const id = await window.devisu.capture(ses.displays[index].id);
+async function captureScreen(ses, displayId) {
+  const id = await window.devisu.capture(displayId);
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
     video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: id, maxWidth: 3840, maxHeight: 2160, maxFrameRate: 30 } },
@@ -201,11 +306,45 @@ async function captureScreen(ses, index) {
   track.contentHint = 'detail'; // testo nitido prima che fluidità
   ses.stream?.getTracks().forEach((t) => t.stop());
   ses.stream = stream;
-  ses.current = index;
+  ses.current = displayId;
+  const since = Date.now();
+  track.onended = () => { // non scatta con stop(): la cattura si è interrotta da sola
+    if (s !== ses || ses.stream !== stream) return;
+    if (Date.now() - since < 2000) end(ses, { tell: 'bye', error: 'Lo schermo non si può più catturare.' });
+    else refreshScreens(ses);
+  };
   return track;
 }
 
-const sendScreens = (ses) => ses.ch.send(JSON.stringify(['screens', ses.displays.map((d) => d.label), ses.current]));
+async function showScreen(ses, displayId) {
+  await ses.sender.replaceTrack(await captureScreen(ses, displayId));
+}
+
+// Monitor collegati, scollegati o cattura interrotta. Se lo schermo condiviso non c'è più si passa al principale.
+function refreshScreens(ses) {
+  enqueue(ses, async () => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        ses.displays = await window.devisu.displays();
+        const gone = !ses.displays.some((d) => d.id === ses.current);
+        const ended = ses.stream.getVideoTracks()[0].readyState === 'ended';
+        if (gone || ended) await showScreen(ses, gone ? ses.displays[0].id : ses.current);
+        break;
+      } catch (e) {
+        if (s !== ses || attempt === 5) throw e;
+        await new Promise((r) => setTimeout(r, 500)); // Windows sta ancora riordinando i monitor
+      }
+    }
+    sendScreens(ses);
+  });
+}
+
+function sendScreens(ses) {
+  const text = JSON.stringify(['screens', ses.displays.map((d) => [d.id, d.label]), ses.current]);
+  if (ses.ch.readyState !== 'open' || text === ses.sentScreens) return;
+  ses.sentScreens = text;
+  ses.ch.send(text);
+}
 
 function onControl(ses, data) {
   if (s !== ses || typeof data !== 'string' || data.length > 1000) return;
@@ -213,10 +352,10 @@ function onControl(ses, data) {
   try { msg = JSON.parse(data); } catch { return; }
   if (!Array.isArray(msg)) return;
   if (msg[0] === 'screen') {
-    const i = msg[1];
-    if (!Number.isInteger(i) || !ses.displays[i] || i === ses.current) return;
+    const id = msg[1];
     enqueue(ses, async () => {
-      await ses.sender.replaceTrack(await captureScreen(ses, i));
+      if (id === ses.current || !ses.displays.some((d) => d.id === id)) return;
+      await showScreen(ses, id);
       sendScreens(ses);
     });
   } else if (ses.control) window.devisu.input(msg);
@@ -226,6 +365,7 @@ async function onHostBox(ses, m) {
   if (!m || s !== ses) return;
   if (m.k === 'answer' && ses.pc?.signalingState === 'have-local-offer') await setRemote(ses, 'answer', m.sdp);
   else if (m.k === 'ice') await addIce(ses, m.c);
+  else if (m.k === 'confirm' && ses.phase === 'asking' && !ses.name) onConfirm(ses, m);
   else if (m.k === 'bye') end(ses);
 }
 
@@ -238,12 +378,14 @@ async function call(id) {
   if (!signal.online) return setError('Nessuna connessione a Internet.');
   const ses = begin('viewer', newSid());
   ses.topic = hostTopic(id);
-  $('calling-title').textContent = `Cerco ${group(id)}…`;
+  ses.peer = id;
+  $('calling-title').textContent = `Cerco ${nickname(id) || group(id)}…`;
   $('calling-code').textContent = '';
   $('calling-text').textContent = '';
+  $('match').hidden = true;
   showHome();
   timer(ses, HANDSHAKE_MS, () => end(ses, {
-    error: 'Nessuna risposta. Controlla il numero e che Devisu sia aperto sull\'altro PC.',
+    error: 'Nessuna risposta. Controlla il numero e che sull\'altro PC Devisu sia aperto, aggiornato e pronto a ricevere.',
   }));
   try {
     ses.hs = await Handshake.create();
@@ -263,23 +405,37 @@ function onViewerMessage(ses, msg) {
     enqueue(ses, async () => {
       const done = await ses.hs.finish('viewer', msg.pub, msg.nonce);
       ses.box = done.box;
-      ses.phase = 'waiting';
-      $('calling-title').textContent = 'In attesa che accetti';
+      ses.phase = 'comparing';
+      $('calling-title').textContent = 'Confronta il codice';
       $('calling-code').textContent = group(done.code);
-      $('calling-text').textContent = 'Leggi questo codice di conferma all\'altra persona: deve vedere lo stesso.';
+      $('calling-text').textContent = 'Leggi questo codice all\'altra persona. Se non vede lo stesso, annulla: qualcuno si è messo in mezzo.';
+      $('match').hidden = false;
       timer(ses, ANSWER_MS + 5000, () => end(ses, { tell: 'bye', error: 'Nessuna risposta dall\'altra persona.' }));
-      const hello = await ses.box.seal({ k: 'hello', name: info.name });
+      const hello = await ses.box.seal({ k: 'hello' });
       signal.send(ses.topic, { t: 'reveal', sid: ses.sid, pub: ses.hs.pubText, nonce: ses.hs.nonceText, ...hello });
     });
   } else if (msg.t === 'box') enqueue(ses, async () => { if (ses.box) await onViewerBox(ses, await ses.box.open(msg)); });
 }
 
+// Prima di questo momento l'altro capo può essere chiunque: non riceve né nome né indirizzi IP.
+function confirmCode() {
+  const ses = s;
+  if (ses?.role !== 'viewer' || ses.phase !== 'comparing') return;
+  ses.phase = 'waiting';
+  $('match').hidden = true;
+  $('calling-title').textContent = 'In attesa che accetti';
+  $('calling-text').textContent = 'Hai confermato il codice. Ora l\'altra persona deve premere Accetta.';
+  timer(ses, ANSWER_MS + 5000, () => end(ses, { tell: 'bye', error: 'Nessuna risposta dall\'altra persona.' }));
+  sendBox(ses, { k: 'confirm', name: info.name });
+}
+
 async function onViewerBox(ses, m) {
   if (!m || s !== ses) return;
   if (m.k === 'reject') end(ses, { error: 'La richiesta è stata rifiutata.' });
+  else if (m.k === 'late') end(ses, { error: 'Tempo scaduto: la richiesta non è stata accettata.' });
   else if (m.k === 'bye') end(ses, { error: 'L\'altra persona ha chiuso il collegamento.' });
   else if (m.k === 'ice') await addIce(ses, m.c);
-  else if (m.k === 'offer' && !ses.pc) {
+  else if (m.k === 'offer' && ses.phase === 'waiting' && !ses.pc) {
     const pc = createPeer(ses);
     ses.control = m.control === true;
     $('calling-title').textContent = 'Collegamento in corso…';
@@ -299,7 +455,8 @@ async function onViewerBox(ses, m) {
 function openViewer(ses, name) {
   if (s !== ses) return;
   ses.phase = 'live';
-  $('viewer-name').textContent = name;
+  const nick = nickname(ses.peer);
+  $('viewer-name').textContent = nick ? `${nick} · ${name}` : name;
   $('viewer-state').textContent = '';
   $('video').classList.toggle('control', ses.control);
   $('screens').hidden = true;
@@ -313,7 +470,7 @@ function onScreens(ses, data) {
   let msg;
   try { msg = JSON.parse(data); } catch { return; }
   if (s !== ses || !Array.isArray(msg) || msg[0] !== 'screens' || !Array.isArray(msg[1])) return;
-  $('screens').replaceChildren(...msg[1].slice(0, 16).map((label, i) => new Option(String(label), i, false, i === msg[2])));
+  $('screens').replaceChildren(...msg[1].filter(Array.isArray).slice(0, 16).map(([id, label]) => new Option(String(label), String(id), false, id === msg[2])));
   $('screens').hidden = msg[1].length < 2;
 }
 
@@ -369,24 +526,46 @@ window.addEventListener('blur', () => sendInput('up'));
 /* ---------- comandi ---------- */
 
 const peerInput = $('peer-id');
-peerInput.addEventListener('input', () => {
-  const atEnd = peerInput.selectionStart === peerInput.value.length;
-  const text = group(peerInput.value.replace(/\D/g, '').slice(0, 9));
-  if (atEnd) peerInput.value = text;
-  setError('');
-});
-peerInput.addEventListener('paste', (e) => {
-  e.preventDefault();
-  peerInput.value = group(e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 9));
-});
+for (const [field, error] of [[peerInput, $('error')], [$('edit-id'), $('edit-error')]]) {
+  field.addEventListener('input', () => {
+    const atEnd = field.selectionStart === field.value.length;
+    const text = group(field.value.replace(/\D/g, '').slice(0, 9));
+    if (atEnd) field.value = text;
+    error.textContent = '';
+  });
+  field.addEventListener('paste', (e) => {
+    e.preventDefault();
+    field.value = group(e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 9));
+    error.textContent = '';
+  });
+}
+$('save').onclick = () => openEditor(peerInput.value.replace(/\D/g, ''));
+$('edit').addEventListener('submit', (e) => { e.preventDefault(); saveContact(); });
+$('edit-name').addEventListener('input', () => { $('edit-error').textContent = ''; });
+$('edit-cancel').onclick = closeEditor;
+$('edit-remove').onclick = () => {
+  const b = $('edit-remove');
+  if (b.dataset.sure !== editing.old) { // il primo clic chiede conferma
+    b.dataset.sure = editing.old;
+    b.textContent = 'Premi ancora per eliminare';
+    return;
+  }
+  changeContacts(() => window.devisu.removeContact(editing.old));
+};
 $('call').addEventListener('submit', (e) => { e.preventDefault(); call(peerInput.value.replace(/\D/g, '')); });
 $('cancel').onclick = () => end(s, { tell: 'bye' });
+$('match').onclick = confirmCode;
+$('receive').onchange = () => {
+  gate.reset(); // spegnere e riaccendere toglie anche la pausa
+  if (!$('receive').checked && s?.role === 'host' && s.phase === 'handshake') end(s);
+  showNet();
+};
 $('accept').onclick = accept;
 $('reject').onclick = () => end(s, { tell: 'reject' });
 $('stop').onclick = () => end(s, { tell: 'bye' });
 $('hangup').onclick = () => end(s, { tell: 'bye' });
 $('screens').onchange = (e) => {
-  if (s?.ch?.readyState === 'open') s.ch.send(JSON.stringify(['screen', Number(e.target.value)]));
+  if (s?.ch?.readyState === 'open') s.ch.send(JSON.stringify(['screen', e.target.value]));
   video.focus();
 };
 $('full').onclick = async () => {
@@ -405,7 +584,9 @@ $('copy').onclick = () => {
   setTimeout(() => { $('copy').textContent = 'Copia numero'; }, 1500);
 };
 window.devisu.onStop(() => { if (s?.role === 'host') end(s, { tell: 'bye' }); });
+window.devisu.onDisplaysChanged(() => { if (s?.role === 'host' && s.phase === 'live') refreshScreens(s); });
 window.addEventListener('beforeunload', () => s?.pc?.close());
 
 signal.listen(hostTopic(info.id), onHostMessage).catch((e) => console.warn('iscrizione', e));
+showContacts();
 showHome();

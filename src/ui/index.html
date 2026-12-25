@@ -14,12 +14,14 @@
       <p class="number" id="my-id">--- --- ---</p>
       <p>Detta questo numero a chi deve collegarsi. Prima che veda qualcosa dovrai accettare.</p>
       <button id="copy">Copia numero</button>
+      <label><input type="checkbox" id="receive" checked> Ricevi richieste di collegamento</label>
       <p id="net" class="foot" role="status">Connessione in corso…</p>
     </div>
     <div id="mine-ask" class="pane" role="alertdialog" aria-labelledby="ask-title" hidden>
       <h1 id="ask-title"></h1>
       <p class="number" id="ask-code"></p>
       <p>Fatti leggere il codice di conferma al telefono. Se è diverso, o non aspettavi nessuno, rifiuta.</p>
+      <p id="ask-state" role="status"></p>
       <label><input type="checkbox" id="ask-control" checked> Può usare mouse e tastiera</label>
       <div class="row"><button id="reject">Rifiuta</button><button id="accept" class="strong">Accetta</button></div>
     </div>
@@ -35,14 +37,23 @@
       <h2><label for="peer-id">Collegati a un altro PC</label></h2>
       <input id="peer-id" class="number" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="000 000 000" maxlength="11">
       <p>Scrivi il numero che appare sull'altro PC.</p>
-      <button id="connect" class="strong">Collegati</button>
-      <p id="error" class="foot" role="alert"></p>
+      <div class="row"><button id="connect" class="strong">Collegati</button><button id="save" type="button">Salva in rubrica</button></div>
+      <ul id="contacts" aria-label="Rubrica" hidden></ul>
+      <p id="error" class="foot error" role="alert"></p>
+    </form>
+    <form id="edit" class="pane" hidden>
+      <h2 id="edit-title"></h2>
+      <input id="edit-id" class="number" aria-label="Numero del PC" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="000 000 000" maxlength="11">
+      <label class="field">Nome <input id="edit-name" autocomplete="off" spellcheck="false" maxlength="40" placeholder="Per esempio: PC ufficio"></label>
+      <div class="row"><button id="edit-cancel" type="button">Annulla</button><button id="edit-save" class="strong">Salva</button></div>
+      <button id="edit-remove" class="link" type="button">Elimina dalla rubrica</button>
+      <p id="edit-error" class="foot error" role="alert"></p>
     </form>
     <div id="calling" class="pane" hidden>
       <h2 id="calling-title"></h2>
       <p class="number" id="calling-code"></p>
       <p id="calling-text"></p>
-      <button id="cancel">Annulla</button>
+      <div class="row"><button id="cancel">Annulla</button><button id="match" class="strong" hidden>Il codice coincide</button></div>
     </div>
   </section>
 </main>

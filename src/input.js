@@ -64,7 +64,10 @@ function handle(msg) {
   if (!Array.isArray(msg)) return;
   const [t, a, b, c, d] = msg;
   if (t === 'm' && num(a) && num(b)) move(a, b);
-  else if (t === 'b' && num(a) && num(c) && num(d)) { move(c, d); button(a, !!b); }
+  else if (t === 'b' && num(a) && num(c) && num(d)) {
+    move(c, d);
+    if (area || !b) button(a, !!b); // schermo scollegato: non cliccare dove capita
+  }
   else if (t === 'w' && num(a) && num(b)) {
     if (b) mouse(WHEEL, wheelStep(-b));
     if (a) mouse(HWHEEL, wheelStep(a));

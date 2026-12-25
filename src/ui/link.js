@@ -14,8 +14,27 @@ const concat = (...parts) => new Uint8Array(parts.flatMap((p) => [...new Uint8Ar
 const sha = async (...parts) => new Uint8Array(await crypto.subtle.digest('SHA-256', concat(...parts)));
 
 export const newSid = () => hex(rand(16));
-export const hostTopic = (id) => `devisu/v1/${id}`;
-export const viewerTopic = (sid) => `devisu/v1/s/${sid}`;
+// v2: anche chi chiama conferma il codice. Le versioni v1 non si incontrano con queste.
+export const hostTopic = (id) => `devisu/v2/${id}`;
+export const viewerTopic = (sid) => `devisu/v2/s/${sid}`;
+
+// Freno alle richieste indesiderate. Chi chiama è anonimo, quindi la pausa vale per tutti:
+// cresce a ogni richiesta mostrata e non accettata, e si azzera quando se ne accetta una.
+export class Gate {
+  static PAUSES = [5_000, 30_000, 120_000, 600_000];
+  static FORGET = 3_600_000;
+
+  constructor() { this.reset(); }
+
+  reset() { this.count = 0; this.until = 0; }
+
+  refused(now) {
+    if (now - this.until > Gate.FORGET) this.count = 0;
+    this.until = now + Gate.PAUSES[Math.min(this.count++, Gate.PAUSES.length - 1)];
+  }
+
+  blocked(now) { return now < this.until; }
+}
 
 export class Signal {
   constructor(brokers, onState) {

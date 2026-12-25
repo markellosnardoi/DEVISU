@@ -7,19 +7,34 @@ Desktop remoto essenziale per Windows: due PC, la stessa app, un numero di 9 cif
 1. Apri `Devisu.exe` su entrambi i PC (non serve installazione).
 2. Chi deve farsi vedere detta il proprio numero.
 3. L'altro lo scrive e preme **Collegati**.
-4. Sui due PC compare un codice di conferma: se è uguale, chi condivide preme **Accetta**.
+4. Sui due PC compare un codice di conferma: confrontatelo a voce. Se è uguale, chi si collega preme
+   **Il codice coincide**, poi chi condivide preme **Accetta**.
 
-Chi condivide può lasciare solo la visione e vede sempre una barra ambra con **Interrompi**.
+Serve la stessa versione su entrambi i PC: dalla 1.1 non ci si collega con la 1.0.
+
+Chi condivide può lasciare solo la visione e vede sempre una barra ambra con **Interrompi**: chiuderla ferma la condivisione.
+Dopo ogni richiesta non accettata le successive restano in pausa, da 5 secondi fino a 10 minuti; vale per chiunque,
+perché chi chiama è anonimo. Togliendo la spunta a **Ricevi richieste di collegamento** il PC non risponde a nessuno
+(alla riapertura la spunta torna attiva).
+
 A schermo intero anche Alt+Tab, Esc e il tasto Windows vanno all'altro PC; per uscire tieni premuto Esc.
+
+### Rubrica
+
+**Salva in rubrica** conserva il numero scritto con un nome a scelta; un clic sul nome avvia il collegamento.
+**Modifica** cambia nome o numero, oppure elimina la voce. La rubrica sta solo su questo PC, in `%APPDATA%\Devisu\rubrica.json`.
+Il nome aiuta a ritrovare il numero ma non prova chi risponde: il codice di conferma va confrontato ogni volta.
 
 ## Come funziona
 
 - **Incontro**: i PC si trovano tramite due broker MQTT pubblici (EMQX e HiveMQ), usati insieme.
   Sono servizi gratuiti e senza garanzie, e vedono i numeri a 9 cifre in uso.
+  Essendo pubblici, anche altri potrebbero vederli o rispondere al posto dell'altro PC: per questo il codice si conferma da entrambe le parti.
 - **Cifratura dell'incontro**: chiavi ECDH P-256 effimere e AES-GCM. Il codice di conferma deriva dalle chiavi:
   se qualcuno si mette in mezzo, i due codici non coincidono. Per questo va confrontato a voce.
 - **Schermo e comandi**: WebRTC, cifrato, direttamente da PC a PC.
-- Gli indirizzi IP vengono scambiati solo dopo **Accetta**.
+- Nome del PC e indirizzi IP vengono inviati solo dopo la conferma del codice: chi si collega li invia dopo
+  **Il codice coincide** (gli IP solo dopo che l'altro ha accettato), chi condivide dopo **Accetta**.
 
 ## Limiti
 
@@ -33,8 +48,9 @@ A schermo intero anche Alt+Tab, Esc e il tasto Windows vanno all'altro PC; per u
 
 ## Configurazione facoltativa
 
-`%APPDATA%\Devisu\config.json` contiene il numero del PC. Si possono aggiungere un relay TURN
-(basta su uno dei due PC) e altri broker (almeno uno deve essere in comune):
+`%APPDATA%\Devisu\config.json` contiene il numero del PC. Si possono indicare un relay TURN
+(basta su uno dei due PC) e altri broker. `iceServers` e `brokers` **sostituiscono** i valori predefiniti: per aggiungere
+un broker vanno riscritti anche quelli pubblici, come qui sotto. I due PC devono averne almeno uno in comune, altrimenti non si trovano.
 
 ```json
 {
@@ -43,7 +59,11 @@ A schermo intero anche Alt+Tab, Esc e il tasto Windows vanno all'altro PC; per u
     { "urls": "stun:stun.l.google.com:19302" },
     { "urls": "turn:turn.example.com:3478", "username": "utente", "credential": "password" }
   ],
-  "brokers": ["wss://mqtt.example.com:8084/mqtt"]
+  "brokers": [
+    "wss://broker.emqx.io:8084/mqtt",
+    "wss://broker.hivemq.com:8884/mqtt",
+    "wss://mqtt.example.com:8084/mqtt"
+  ]
 }
 ```
 
@@ -52,6 +72,7 @@ A schermo intero anche Alt+Tab, Esc e il tasto Windows vanno all'altro PC; per u
 ```
 npm install
 npm start
-npm test        # due istanze vere più una prova di mouse e tastiera: non usare il PC per circa un minuto
+npm run test:unit  # cifratura, incontro e rubrica: pochi secondi, senza rete né finestre
+npm test        # tutto, con istanze vere e una prova di mouse e tastiera: non usare il PC per un paio di minuti
 npm run dist    # crea dist/Devisu.exe
 ```
