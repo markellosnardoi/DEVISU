@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('devisu', {
   info: () => ipcRenderer.invoke('info'),
+  changelog: () => ipcRenderer.invoke('changelog'),
   contacts: () => ipcRenderer.invoke('contacts'),
   saveContact: (c) => ipcRenderer.invoke('contact-save', c),
   removeContact: (id) => ipcRenderer.invoke('contact-remove', id),

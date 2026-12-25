@@ -107,11 +107,12 @@ const on = (name, fn) => ipcMain.on(name, (e, ...a) => { if (fromMain(e)) fn(...
 
 function wireIpc(config) {
   const contacts = new Contacts(path.join(app.getPath('userData'), 'rubrica.json'));
+  handle('changelog', () => fs.promises.readFile(path.join(__dirname, '..', 'CHANGELOG.md'), 'utf8'));
   handle('contacts', () => contacts.list);
   handle('contact-save', (c) => contacts.save(c));
   handle('contact-remove', (id) => contacts.remove(id));
   handle('info', () => ({
-    id: config.id, brokers: config.brokers, iceServers: config.iceServers,
+    version: app.getVersion(), id: config.id, brokers: config.brokers, iceServers: config.iceServers,
     name: `${os.userInfo().username} su ${os.hostname()}`,
   }));
   handle('displays', () => {

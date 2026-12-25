@@ -51,9 +51,42 @@ function showHome() {
   $('contacts').inert = !!s;
   $('viewer').hidden = !(calling && s.phase === 'live');
   $('home').hidden = !$('viewer').hidden;
+  if (s) $('news').close(); // non deve coprire una richiesta in arrivo
 }
 
 const setError = (t) => { $('error').textContent = t || ''; };
+
+/* ---------- versione e novità ---------- */
+
+$('version').textContent = `Versione ${info.version}`;
+
+// Del Markdown servono solo titoli di versione, frasi ed elenchi. L'introduzione del file si salta.
+function renderNews(text) {
+  const out = [];
+  let list = null;
+  for (const line of text.slice(Math.max(0, text.search(/^## /m))).split(/\r?\n/)) {
+    const [, mark, body] = /^(## |- )?(.*)$/.exec(line);
+    if (mark === '- ') {
+      if (!list) out.push(list = document.createElement('ul'));
+      list.append(Object.assign(document.createElement('li'), { textContent: body }));
+      continue;
+    }
+    list = null;
+    if (body) out.push(Object.assign(document.createElement(mark ? 'h3' : 'p'), { textContent: body }));
+  }
+  $('news-text').replaceChildren(...out);
+}
+
+$('version').onclick = async () => {
+  try { renderNews(await window.devisu.changelog()); } catch (e) {
+    console.warn('novità', e.message);
+    $('news-text').textContent = 'Elenco delle novità non disponibile.';
+  }
+  if (s || $('news').open) return;
+  $('news').showModal();
+  $('news-text').scrollTop = 0;
+};
+$('news-close').onclick = () => $('news').close();
 
 /* ---------- rubrica ---------- */
 

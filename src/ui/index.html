@@ -55,8 +55,15 @@
       <p id="calling-text"></p>
       <div class="row"><button id="cancel">Annulla</button><button id="match" class="strong" hidden>Il codice coincide</button></div>
     </div>
+    <button id="version" class="link" title="Novità di questa versione"></button>
   </section>
 </main>
+
+<dialog id="news" aria-labelledby="news-title">
+  <h2 id="news-title">Novità</h2>
+  <div id="news-text" tabindex="0"></div>
+  <button id="news-close" class="strong">Chiudi</button>
+</dialog>
 
 <div id="viewer" hidden>
   <header id="tools">

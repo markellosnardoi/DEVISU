@@ -121,6 +121,14 @@ async function richiesta() {
   check('numero di 9 cifre', /^\d{9}$/.test(number));
   await host.shot('home');
 
+  const { version } = require('../package.json');
+  check('versione visibile', await host.shown('version') && (await host.text('version')) === `Versione ${version}`, await host.text('version'));
+  await host.click('version');
+  await until(() => host.shown('news'), 5000, 'novità');
+  const news = await host.js(`[...document.querySelectorAll('#news-text h3')].map((x) => x.textContent)`);
+  check('novità: prima la versione corrente', news[0].startsWith(version) && news.length > 1, JSON.stringify(news));
+  await host.shot('novita');
+
   // La prima chiamata parte dalla rubrica. Il nome non deve diventare HTML.
   const nick = 'PC <b>Mario</b>';
   await addContact(viewer, number, nick);
@@ -134,6 +142,7 @@ async function richiesta() {
   await viewer.js(`document.querySelector('#contacts .call').click()`);
   check('chiamata con il nome della rubrica', (await viewer.text('calling-title')).includes(nick), await viewer.text('calling-title'));
   await until(() => host.shown('mine-ask'), 15000, 'richiesta');
+  check('la richiesta chiude le novità', !(await host.shown('news')));
   const [a, b] = [await host.text('ask-code'), await viewer.text('calling-code')];
   check('codici di conferma uguali', a === b && /^\d{3} \d{3}$/.test(a));
   check('il fuoco è su Rifiuta', await host.js('document.activeElement.id') === 'reject');

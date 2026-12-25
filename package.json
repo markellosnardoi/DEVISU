@@ -1,14 +1,14 @@
 {
   "name": "devisu",
   "productName": "Devisu",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Desktop remoto essenziale, da PC a PC",
   "main": "src/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
     "test": "npm run test:unit && node test/e2e.js && electron test/input.js",
-    "test:unit": "node --test test/link.mjs test/contacts.js",
+    "test:unit": "node --test test/link.mjs test/contacts.js test/version.js",
     "dist": "electron-builder --win portable"
   },
   "dependencies": {
@@ -25,6 +25,7 @@
     "productName": "Devisu",
     "files": [
       "src/**/*",
+      "CHANGELOG.md",
       "package.json"
     ],
     "directories": {

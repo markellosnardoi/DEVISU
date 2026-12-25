@@ -10,7 +10,8 @@ Desktop remoto essenziale per Windows: due PC, la stessa app, un numero di 9 cif
 4. Sui due PC compare un codice di conferma: confrontatelo a voce. Se è uguale, chi si collega preme
    **Il codice coincide**, poi chi condivide preme **Accetta**.
 
-Serve la stessa versione su entrambi i PC: dalla 1.1 non ci si collega con la 1.0.
+Serve la 1.1 o una versione successiva su entrambi i PC: la 1.0 non è compatibile. La versione è scritta in basso a destra;
+un clic mostra le novità, le stesse di [CHANGELOG.md](CHANGELOG.md).
 
 Chi condivide può lasciare solo la visione e vede sempre una barra ambra con **Interrompi**: chiuderla ferma la condivisione.
 Dopo ogni richiesta non accettata le successive restano in pausa, da 5 secondi fino a 10 minuti; vale per chiunque,
@@ -76,3 +77,6 @@ npm run test:unit  # cifratura, incontro e rubrica: pochi secondi, senza rete n�
 npm test        # tutto, con istanze vere e una prova di mouse e tastiera: non usare il PC per un paio di minuti
 npm run dist    # crea dist/Devisu.exe
 ```
+
+Per una nuova versione: `npm version 1.3.0 --no-git-tag-version` e una voce in cima a `CHANGELOG.md`.
+Una prova di `npm run test:unit` controlla che le due coincidano.
