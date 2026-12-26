@@ -193,6 +193,9 @@ async function end(ses, { error, tell } = {}) {
     $('video').srcObject = null;
   }
   ses.stream?.getTracks().forEach((t) => t.stop());
+  ses.mic?.stop();
+  ses.mic = null;
+  $('peer-audio').srcObject = null;
   ses.pc?.close();
   showHome();
   setError(error);
@@ -207,6 +210,11 @@ function createPeer(ses) {
   const pc = new RTCPeerConnection({ iceServers: info.iceServers, bundlePolicy: 'max-bundle' });
   ses.pc = pc;
   pc.onicecandidate = (e) => { if (e.candidate) sendBox(ses, { k: 'ice', c: e.candidate.toJSON() }); };
+  pc.ontrack = ({ track, streams }) => {
+    if (s !== ses) return;
+    if (track.kind === 'audio') $('peer-audio').srcObject = new MediaStream([track]);
+    else if (ses.role === 'viewer') [$('video').srcObject] = streams;
+  };
   pc.onconnectionstatechange = () => {
     if (s !== ses) return;
     if (pc.connectionState === 'connected') {
@@ -245,6 +253,89 @@ function enqueue(ses, fn) {
     console.error(e);
     end(ses, { tell: 'bye', error: `Collegamento non riuscito: ${e.message}` });
   });
+}
+
+/* ---------- voce ---------- */
+
+// Il microfono parte spento e, da spento, è chiuso davvero: anche Windows lo segna come non in uso.
+// La traccia audio si concorda all'inizio (`ses.audio`), poi si accende e si spegne senza rinegoziare.
+const MIC_ERRORS = {
+  NotFoundError: 'Nessun microfono trovato su questo PC.',
+  NotAllowedError: 'Windows blocca il microfono (Impostazioni, Privacy).',
+  NotReadableError: 'Il microfono è occupato o non risponde.',
+};
+
+function showVoice(ses) {
+  if (s !== ses) return;
+  const voice = {
+    available: !!ses.audio,
+    on: !!ses.mic,
+    busy: !!ses.micBusy,
+    label: ses.mic ? 'Disattiva microfono' : 'Attiva microfono',
+    note: ses.audio
+      ? ses.micNote || `L'altra persona ha il microfono ${ses.peerMic ? 'acceso' : 'spento'}.`
+      : 'Per parlarsi serve la versione 1.3 su entrambi i PC.',
+  };
+  if (ses.role === 'host') return window.devisu.voice(voice); // sta nella barra ambra
+  $('mic').hidden = !voice.available;
+  $('mic').disabled = voice.busy;
+  $('mic').textContent = voice.label;
+  $('mic').classList.toggle('on', voice.on);
+  $('tools').classList.toggle('mic-on', voice.on);
+  $('voice').textContent = $('voice').title = voice.note;
+}
+
+// `remote`: il clic sembra arrivare dall'altro PC, che non deve poter aprire questo microfono.
+async function toggleMic(ses, remote = false) {
+  if (!ses?.audio || s !== ses || ses.micBusy) return;
+  ses.micNote = '';
+  if (ses.mic) closeMic(ses);
+  else if (remote) ses.micNote = 'Può attivarlo solo chi è davanti a questo PC.';
+  else {
+    ses.micBusy = true;
+    showVoice(ses);
+    try { await openMic(ses); } catch (e) {
+      console.warn('microfono', e.name, e.message);
+      closeMic(ses);
+      ses.micNote = MIC_ERRORS[e.name] || 'Il microfono non si è attivato.';
+    }
+    ses.micBusy = false;
+  }
+  showVoice(ses);
+}
+
+async function openMic(ses) {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    video: false, audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+  const [track] = stream.getAudioTracks();
+  if (s !== ses) return track.stop();
+  ses.mic = track;
+  track.onended = () => { // non scatta con stop(): microfono scollegato
+    if (s !== ses || ses.mic !== track) return;
+    closeMic(ses);
+    ses.micNote = 'Il microfono si è scollegato.';
+    showVoice(ses);
+  };
+  await ses.audio.sender.replaceTrack(track);
+  tellMic(ses);
+}
+
+function closeMic(ses) {
+  ses.mic?.stop();
+  ses.mic = null;
+  ses.audio.sender.replaceTrack(null).catch(() => {}); // rifiuta solo a collegamento già chiuso
+  tellMic(ses);
+}
+
+function tellMic(ses) {
+  if (ses.ch?.readyState === 'open') ses.ch.send(JSON.stringify(['mic', !!ses.mic]));
+}
+
+function onPeerMic(ses, on) {
+  ses.peerMic = on === true;
+  ses.micNote = '';
+  showVoice(ses);
 }
 
 /* ---------- questo PC viene visto ---------- */
@@ -303,6 +394,7 @@ async function onReveal(msg) {
 
 function onConfirm(ses, m) {
   ses.name = String(m.name || 'Qualcuno').slice(0, 80);
+  ses.voice = m.voice === true; // prima della 1.3 una traccia audio guasterebbe il video
   $('ask-title').textContent = `${ses.name} vuole vedere questo PC`;
   $('ask-state').textContent = 'L\'altra persona ha confermato. Accetta solo se il codice è uguale anche per te.';
   $('accept').disabled = false;
@@ -325,10 +417,12 @@ async function accept() {
     const track = await captureScreen(ses, ses.displays[0].id);
     const ch = pc.createDataChannel('ctrl');
     ses.ch = ch;
-    ch.onopen = () => sendScreens(ses);
+    ch.onopen = () => { sendScreens(ses); showVoice(ses); };
     ch.onmessage = (e) => onControl(ses, e.data);
     ch.onclose = () => end(ses);
     ses.sender = pc.addTrack(track, ses.stream);
+    // Fuori dal flusso dello schermo: la voce non deve aspettare il video.
+    if (ses.voice) ses.audio = pc.addTransceiver('audio', { direction: 'sendrecv' });
     await pc.setLocalDescription();
     const p = ses.sender.getParameters();
     p.degradationPreference = 'maintain-resolution';
@@ -401,7 +495,8 @@ function onControl(ses, data) {
       await showScreen(ses, id);
       sendScreens(ses);
     });
-  } else if (ses.control) window.devisu.input(msg);
+  } else if (msg[0] === 'mic') onPeerMic(ses, msg[1]);
+  else if (ses.control) window.devisu.input(msg);
 }
 
 async function onHostBox(ses, m) {
@@ -469,7 +564,7 @@ function confirmCode() {
   $('calling-title').textContent = 'In attesa che accetti';
   $('calling-text').textContent = 'Hai confermato il codice. Ora l\'altra persona deve premere Accetta.';
   timer(ses, ANSWER_MS + 5000, () => end(ses, { tell: 'bye', error: 'Nessuna risposta dall\'altra persona.' }));
-  sendBox(ses, { k: 'confirm', name: info.name });
+  sendBox(ses, { k: 'confirm', name: info.name, voice: true });
 }
 
 async function onViewerBox(ses, m) {
@@ -482,14 +577,15 @@ async function onViewerBox(ses, m) {
     const pc = createPeer(ses);
     ses.control = m.control === true;
     $('calling-title').textContent = 'Collegamento in corso…';
-    pc.ontrack = (e) => { $('video').srcObject = e.streams[0]; };
     pc.ondatachannel = (e) => {
       ses.ch = e.channel;
-      ses.ch.onmessage = (ev) => onScreens(ses, ev.data);
+      ses.ch.onmessage = (ev) => onStatus(ses, ev.data);
       ses.ch.onclose = () => end(ses, { error: 'Il collegamento è stato chiuso.' });
       openViewer(ses, String(m.name).slice(0, 80));
     };
     await setRemote(ses, 'offer', m.sdp);
+    ses.audio = pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
+    if (ses.audio) ses.audio.direction = 'sendrecv';
     await pc.setLocalDescription();
     await sendBox(ses, { k: 'answer', sdp: pc.localDescription.sdp });
   }
@@ -503,16 +599,19 @@ function openViewer(ses, name) {
   $('viewer-state').textContent = '';
   $('video').classList.toggle('control', ses.control);
   $('screens').hidden = true;
+  showVoice(ses);
   window.devisu.viewing(true);
   showHome();
   if (!ses.control) $('viewer-name').textContent += ' (sola visione)';
   $('video').focus();
 }
 
-function onScreens(ses, data) {
+function onStatus(ses, data) {
   let msg;
   try { msg = JSON.parse(data); } catch { return; }
-  if (s !== ses || !Array.isArray(msg) || msg[0] !== 'screens' || !Array.isArray(msg[1])) return;
+  if (s !== ses || !Array.isArray(msg)) return;
+  if (msg[0] === 'mic') return onPeerMic(ses, msg[1]);
+  if (msg[0] !== 'screens' || !Array.isArray(msg[1])) return;
   $('screens').replaceChildren(...msg[1].filter(Array.isArray).slice(0, 16).map(([id, label]) => new Option(String(label), String(id), false, id === msg[2])));
   $('screens').hidden = msg[1].length < 2;
 }
@@ -611,6 +710,7 @@ $('screens').onchange = (e) => {
   if (s?.ch?.readyState === 'open') s.ch.send(JSON.stringify(['screen', e.target.value]));
   video.focus();
 };
+$('mic').onclick = () => { toggleMic(s); video.focus(); };
 $('full').onclick = async () => {
   if (document.fullscreenElement) return document.exitFullscreen();
   await document.documentElement.requestFullscreen();
@@ -627,6 +727,7 @@ $('copy').onclick = () => {
   setTimeout(() => { $('copy').textContent = 'Copia numero'; }, 1500);
 };
 window.devisu.onStop(() => { if (s?.role === 'host') end(s, { tell: 'bye' }); });
+window.devisu.onMic((remote) => { if (s?.role === 'host') toggleMic(s, remote); });
 window.devisu.onDisplaysChanged(() => { if (s?.role === 'host' && s.phase === 'live') refreshScreens(s); });
 window.addEventListener('beforeunload', () => s?.pc?.close());
 

@@ -16,7 +16,11 @@ contextBridge.exposeInMainWorld('devisu', {
   viewing: (on) => ipcRenderer.send('viewing', on),
   copy: (text) => ipcRenderer.send('copy', text),
   input: (msg) => ipcRenderer.send('input', msg),
+  voice: (state) => ipcRenderer.send('voice', state),
   stopFromBar: () => ipcRenderer.send('bar-stop'),
+  micFromBar: () => ipcRenderer.send('bar-mic'),
+  onBar: (fn) => ipcRenderer.on('bar', (_, state) => fn(state)),
+  onMic: (fn) => ipcRenderer.on('mic', (_, remote) => fn(remote)),
   onStop: (fn) => ipcRenderer.on('stop', () => fn()),
   onDisplaysChanged: (fn) => ipcRenderer.on('displays-changed', () => fn()),
 });

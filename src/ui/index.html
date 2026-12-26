@@ -69,12 +69,15 @@
   <header id="tools">
     <strong id="viewer-name"></strong>
     <span id="viewer-state" role="status"></span>
+    <span id="voice" role="status"></span>
+    <button id="mic" hidden></button>
     <select id="screens" aria-label="Schermo da vedere" hidden></select>
     <button id="full">Schermo intero</button>
     <button id="hangup" class="strong">Disconnetti</button>
   </header>
   <video id="video" autoplay muted playsinline tabindex="0"></video>
 </div>
+<audio id="peer-audio" autoplay></audio>
 
 <script src="../../node_modules/mqtt/dist/mqtt.min.js"></script>
 <script type="module" src="app.js"></script>

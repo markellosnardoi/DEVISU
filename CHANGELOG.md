@@ -2,6 +2,13 @@
 
 La versione è scritta in basso a destra nella schermata principale.
 
+## 1.3.0 (26 dicembre 2026)
+
+Si collega con la 1.1 e la 1.2, ma per parlarsi serve la 1.3 su entrambi i PC.
+
+- Ci si può parlare durante il collegamento. Il microfono parte spento e si attiva o disattiva con un pulsante, da entrambe le parti.
+- I clic che arrivano dall'altro PC non accendono il microfono di chi condivide.
+
 ## 1.2.1 (26 dicembre 2026)
 
 Si collega con la 1.1 e la 1.2.

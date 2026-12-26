@@ -18,6 +18,15 @@ Dopo ogni richiesta non accettata le successive restano in pausa, da 5 secondi f
 perché chi chiama è anonimo. Togliendo la spunta a **Ricevi richieste di collegamento** il PC non risponde a nessuno
 (alla riapertura la spunta torna attiva).
 
+### Parlarsi
+
+Durante il collegamento ognuno può premere **Attiva microfono**: chi guarda nella barra in alto, chi condivide nella barra ambra.
+Il microfono parte sempre spento, e **Disattiva microfono** lo chiude del tutto. Accanto al pulsante si legge se l'altra persona ha il suo acceso.
+Chi controlla il PC a distanza può spegnere il microfono di chi condivide, ma i suoi clic su **Attiva microfono** vengono ignorati.
+Si usano il microfono e le casse predefiniti di Windows. Serve la 1.3 su entrambi i PC; se vi stavate parlando al telefono, riagganciate per evitare l'eco.
+
+### Schermo intero
+
 A schermo intero anche Alt+Tab, Esc e il tasto Windows vanno all'altro PC; per uscire tieni premuto Esc.
 
 ### Rubrica
@@ -33,7 +42,7 @@ Il nome aiuta a ritrovare il numero ma non prova chi risponde: il codice di conf
   Essendo pubblici, anche altri potrebbero vederli o rispondere al posto dell'altro PC: per questo il codice si conferma da entrambe le parti.
 - **Cifratura dell'incontro**: chiavi ECDH P-256 effimere e AES-GCM. Il codice di conferma deriva dalle chiavi:
   se qualcuno si mette in mezzo, i due codici non coincidono. Per questo va confrontato a voce.
-- **Schermo e comandi**: WebRTC, cifrato, direttamente da PC a PC.
+- **Schermo, comandi e voce**: WebRTC, cifrato, direttamente da PC a PC.
 - Nome del PC e indirizzi IP vengono inviati solo dopo la conferma del codice: chi si collega li invia dopo
   **Il codice coincide** (gli IP solo dopo che l'altro ha accettato), chi condivide dopo **Accetta**.
 
@@ -44,7 +53,7 @@ Il nome aiuta a ritrovare il numero ma non prova chi risponde: il codice di conf
 - Le finestre avviate come amministratore non accettano i comandi, a meno di avviare come amministratore anche Devisu.
   Le richieste UAC e Ctrl+Alt+Canc restano comunque solo sul PC locale.
 - Viene inviato il tasto fisico: con layout di tastiera diversi il carattere lo decide il PC controllato.
-- Niente audio, appunti condivisi o trasferimento file.
+- Niente suoni dell'altro PC (solo la voce), appunti condivisi o trasferimento file.
 - L'eseguibile non è firmato: SmartScreen può mostrare un avviso.
 
 ## Configurazione facoltativa
@@ -78,5 +87,5 @@ npm test        # tutto, con istanze vere e una prova di mouse e tastiera: non u
 npm run dist    # crea dist/Devisu.exe
 ```
 
-Per una nuova versione: `npm version 1.3.0 --no-git-tag-version` e una voce in cima a `CHANGELOG.md`.
+Per una nuova versione: `npm version 1.4.0 --no-git-tag-version` e una voce in cima a `CHANGELOG.md`.
 Una prova di `npm run test:unit` controlla che le due coincidano.

@@ -21,7 +21,9 @@ const DEFAULTS = {
 
 let win = null;
 let bar = null;
-let hosting = null; // { name, control, live }
+let hosting = null; // { name, control, live, voice }
+let lastRemote = 0; // ultima volta che l'altro PC può aver premuto un pulsante
+const PRESS_KEYS = new Set(['Enter', 'NumpadEnter', 'Space']);
 let sharedDisplay = null;
 let blocker = null;
 
@@ -58,15 +60,11 @@ function updateArea() {
   input.setArea(d ? screen.dipToScreenRect(null, d.bounds) : null);
 }
 
-function loadBar() {
-  const { name, control, live } = hosting;
-  bar.loadFile(path.join(__dirname, 'ui', 'bar.html'), { query: { name, control: control ? '1' : '', live: live ? '1' : '' } })
-    .catch(() => {}); // interrotto da un caricamento più recente o dalla chiusura
-}
+const showBar = () => { if (hosting) bar?.webContents.send('bar', hosting); };
 
 function openBar() {
   const { workArea } = screen.getPrimaryDisplay();
-  const width = 480, height = 48;
+  const width = 680, height = 48;
   const b = new BrowserWindow({
     width, height, x: Math.round(workArea.x + (workArea.width - width) / 2), y: workArea.y,
     frame: false, resizable: false, maximizable: false, minimizable: false, skipTaskbar: true,
@@ -81,8 +79,9 @@ function openBar() {
     stopHosting();
     win?.webContents.send('stop');
   });
+  b.webContents.on('did-finish-load', showBar);
   b.once('ready-to-show', () => { if (bar === b) b.showInactive(); });
-  loadBar();
+  b.loadFile(path.join(__dirname, 'ui', 'bar.html')).catch(() => {}); // interrotto dalla chiusura
 }
 
 function stopHosting() {
@@ -134,7 +133,7 @@ function wireIpc(config) {
   });
   handle('host-start', ({ name, control }) => {
     stopHosting();
-    hosting = { name: String(name).slice(0, 80), control: control === true, live: false };
+    hosting = { name: String(name).slice(0, 80), control: control === true, live: false, voice: null };
     blocker = powerSaveBlocker.start('prevent-display-sleep');
     openBar();
     win.setAlwaysOnTop(false);
@@ -144,12 +143,17 @@ function wireIpc(config) {
   on('host-connected', () => {
     if (!hosting || hosting.live) return;
     hosting.live = true;
-    loadBar();
+    showBar();
     win.minimize();
   });
   on('notice', () => { if (win.isMinimized()) win.restore(); win.show(); });
   on('host-stop', stopHosting);
-  on('input', (msg) => { if (hosting?.control) input.handle(msg); });
+  on('voice', (voice) => { if (hosting) { hosting.voice = voice; showBar(); } });
+  on('input', (msg) => {
+    if (!hosting?.control) return;
+    if (msg[0] === 'b' || PRESS_KEYS.has(msg[1])) lastRemote = Date.now();
+    input.handle(msg);
+  });
   on('attention', (want) => {
     win.setAlwaysOnTop(!!want);
     win.flashFrame(!!want);
@@ -157,6 +161,10 @@ function wireIpc(config) {
   });
   on('viewing', (yes) => { if (yes) win.maximize(); else win.unmaximize(); });
   on('copy', (text) => clipboard.writeText(String(text)));
+  // Chi controlla il PC può cliccare anche sulla barra, ma da lì non deve accendere il microfono di chi condivide.
+  ipcMain.on('bar-mic', (e) => {
+    if (bar && e.sender === bar.webContents) win?.webContents.send('mic', Date.now() - lastRemote < 1000);
+  });
   ipcMain.on('bar-stop', (e) => { if (bar && e.sender === bar.webContents) win?.webContents.send('stop'); });
 }
 

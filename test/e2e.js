@@ -341,6 +341,70 @@ async function visione() {
   check('chiudere la barra ferma la condivisione', await host.js('tracks.every((t) => t.readyState === "ended")'));
 }
 
+// Voce nei due sensi, con il microfono finto di Chromium e le casse mute: quello vero non viene mai aperto.
+async function voce() {
+  const flags = ['--use-fake-device-for-media-stream', '--mute-audio'];
+  const [host, viewer] = await Promise.all([start('host', 9461, flags), start('viewer', 9462, flags)]);
+  const number = (await host.text('my-id')).replace(/ /g, '');
+  for (const c of [host, viewer]) {
+    await c.js(`(() => {
+      const R = RTCPeerConnection; window.RTCPeerConnection = function (c) { return window.pc = new R(c); };
+      const m = navigator.mediaDevices, g = m.getUserMedia.bind(m); window.mics = [];
+      m.getUserMedia = async (c) => {
+        if (c.audio && window.micError) throw new DOMException('prova', window.micError);
+        const st = await g(c); window.mics.push(...st.getAudioTracks()); return st;
+      };
+      for (const t of ['pointermove', 'pointerdown', 'mousedown', 'mouseup', 'wheel']) // il puntatore vero non c'entra
+        window.addEventListener(t, (e) => { if (e.isTrusted) e.stopImmediatePropagation(); }, true);
+    })()`);
+  }
+  // Suono arrivato negli ultimi due secondi (il microfono finto fa un bip al secondo).
+  const energy = (c) => c.js(`pc.getStats().then((r) => [...r.values()].find((x) => x.type === 'inbound-rtp' && x.kind === 'audio')?.totalAudioEnergy || 0)`);
+  const hears = async (c) => { const a = await energy(c); await sleep(2000); return await energy(c) - a > 1e-4; };
+  const openMics = (c) => c.js(`mics.filter((t) => t.readyState === 'live').length`);
+
+  await dial(viewer, number);
+  await confirm(host, viewer);
+  await host.click('accept');
+  await until(() => viewer.js(`document.getElementById('video').videoWidth`), 25000, 'video');
+  const bar = await attach(await until(async () => (await host.targets()).find((t) => t.url.includes('bar.html')), 8000, 'barra'));
+  await until(async () => await bar.shown('mic') && await viewer.shown('mic'), 8000, 'pulsanti del microfono');
+  check('all\'inizio i microfoni sono chiusi', await host.js('mics.length') + await viewer.js('mics.length') === 0, await bar.text('voice'));
+  await Promise.all([bar.shot('voce-barra-spento'), viewer.shot('voce-spento')]);
+
+  await viewer.click('mic');
+  await until(async () => (await bar.text('voice')).includes('acceso'), 8000, 'stato a chi condivide');
+  check('chi condivide sente chi guarda', await hears(host), await bar.text('voice'));
+  check('e non viceversa', !(await hears(viewer)) && await openMics(host) === 0);
+
+  await host.js(`window.devisu.input(['b', 'prova'])`); // clic remoto non valido: conta, ma non preme nulla
+  await bar.click('mic');
+  await until(async () => (await bar.text('voice')).startsWith('Può attivarlo'), 3000, 'avviso');
+  check('un clic remoto non apre il microfono', await openMics(host) === 0, await bar.text('voice'));
+  await sleep(1100);
+  await bar.click('mic');
+  await until(async () => (await viewer.text('voice')).includes('acceso'), 8000, 'stato a chi guarda');
+  check('chi guarda sente chi condivide', await hears(viewer), await viewer.text('voice'));
+  await Promise.all([bar.shot('voce-barra-acceso'), viewer.shot('voce-acceso')]);
+
+  await viewer.click('mic');
+  await until(async () => (await bar.text('voice')).includes('spento'), 8000, 'muto');
+  await sleep(500);
+  check('muto: microfono chiuso e nessun suono', await openMics(viewer) === 0 && !(await hears(host)), await viewer.text('mic'));
+  await viewer.js(`window.micError = 'NotFoundError'`);
+  await viewer.click('mic');
+  await until(async () => (await viewer.text('voice')).startsWith('Nessun microfono'), 3000, 'errore microfono');
+  check('microfono assente: avviso e sessione aperta', await viewer.shown('video') && (await viewer.text('mic')).startsWith('Attiva'));
+  await viewer.js(`window.micError = null`);
+  await viewer.click('mic');
+  await until(async () => (await bar.text('voice')).includes('acceso'), 8000, 'riattivato');
+  check('riattivato: si sente di nuovo', await hears(host));
+
+  await viewer.click('hangup');
+  await until(() => host.shown('mine-idle'), 8000, 'chiusura');
+  check('a fine sessione i microfoni sono chiusi', await openMics(host) + await openMics(viewer) === 0);
+}
+
 async function sessione() {
   const [host, viewer] = await Promise.all([start('host', 9421), start('viewer', 9422)]);
   const number = (await host.text('my-id')).replace(/ /g, '');
@@ -412,7 +476,7 @@ async function sessione() {
 
 const stopAll = () => { for (const p of procs) p.kill(); };
 if (!PART) {
-  Promise.all(['richiesta', 'impostore', 'disturbo', 'visione', 'sessione'].map((part) => new Promise((ok) => {
+  Promise.all(['richiesta', 'impostore', 'disturbo', 'visione', 'voce', 'sessione'].map((part) => new Promise((ok) => {
     const p = spawn(process.execPath, [__filename, ...process.argv.slice(2)], { env: { ...process.env, E2E_PART: part } });
     let out = '';
     p.stdout.on('data', (x) => { out += x; });
@@ -421,7 +485,7 @@ if (!PART) {
   }))).then((codes) => process.exit(codes.some(Boolean) ? 1 : 0));
 } else {
   const limit = setTimeout(() => { console.error('ERRORE oltre 120 secondi'); stopAll(); process.exit(1); }, 120000);
-  ({ richiesta, impostore, disturbo, visione, sessione })[PART]().catch((e) => { failed++; console.error('ERRORE', e.message); }).finally(async () => {
+  ({ richiesta, impostore, disturbo, visione, voce, sessione })[PART]().catch((e) => { failed++; console.error('ERRORE', e.message); }).finally(async () => {
     clearTimeout(limit);
     stopAll();
     await sleep(1000);
