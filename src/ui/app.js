@@ -18,6 +18,9 @@ const NO_ROUTE = 'I due PC si sono trovati, ma le reti bloccano il collegamento 
 let s = null;
 let editing = null; // voce di rubrica aperta: { old }, old = null se nuova
 let lastRequest = 0;
+// Richieste in arrivo che non hanno ancora completato lo scambio di chiavi (sid → dati).
+// Non occupano `s`: chi le lascia a metà non deve impedire di chiamare o di ricevere altri.
+const pending = new Map();
 const gate = new Gate();
 
 const signal = new Signal(info.brokers, showNet);
@@ -249,34 +252,41 @@ function enqueue(ses, fn) {
 function onHostMessage(msg) {
   if (typeof msg.sid !== 'string' || !/^[0-9a-f]{32}$/.test(msg.sid)) return;
   if (msg.t === 'req') return onRequest(msg);
+  if (msg.t === 'reveal') return onReveal(msg);
   const ses = s;
   if (ses?.role !== 'host' || ses.sid !== msg.sid) return;
-  if (msg.t === 'reveal' && !ses.box) enqueue(ses, () => onReveal(ses, msg));
-  else if (msg.t === 'box' && ses.box) enqueue(ses, async () => onHostBox(ses, await ses.box.open(msg)));
+  if (msg.t === 'box') enqueue(ses, async () => onHostBox(ses, await ses.box.open(msg)));
 }
 
 async function onRequest(msg) {
   if (!$('receive').checked) return; // nessuna risposta: come se Devisu fosse chiuso
   const topic = viewerTopic(msg.sid);
-  // L'intervallo minimo impedisce anche di provare a raffica finché il codice non combacia.
+  // L'intervallo minimo impedisce anche di provare a raffica finché il codice non combacia,
+  // e limita da solo quante richieste possono restare a metà.
   if (s || Date.now() - lastRequest < 1500 || gate.blocked(Date.now())) return signal.send(topic, { t: 'busy' });
-  if (typeof msg.commit !== 'string') return;
+  if (typeof msg.commit !== 'string' || pending.has(msg.sid)) return;
   lastRequest = Date.now();
-  const ses = begin('host', msg.sid);
-  ses.topic = topic;
-  ses.commit = msg.commit;
-  showHome();
-  timer(ses, HANDSHAKE_MS, () => end(ses));
-  ses.hs = await Handshake.create();
-  if (s === ses) signal.send(topic, { t: 'chal', pub: ses.hs.pubText, nonce: ses.hs.nonceText });
+  const req = { sid: msg.sid, topic, commit: msg.commit };
+  pending.set(req.sid, req);
+  setTimeout(() => { if (pending.get(req.sid) === req) pending.delete(req.sid); }, HANDSHAKE_MS);
+  const hs = await Handshake.create();
+  if (pending.get(req.sid) !== req) return;
+  req.hs = hs;
+  signal.send(topic, { t: 'chal', pub: hs.pubText, nonce: hs.nonceText });
 }
 
-async function onReveal(ses, msg) {
+async function onReveal(msg) {
+  const req = pending.get(msg.sid);
+  if (!req?.hs) return;
+  pending.delete(req.sid); // un solo tentativo
   let done;
-  try { done = await ses.hs.finish('host', msg.pub, msg.nonce, ses.commit); } catch { return end(ses); }
+  try { done = await req.hs.finish('host', msg.pub, msg.nonce, req.commit); } catch { return; }
   const hello = await done.box.open(msg);
-  if (s !== ses) return;
-  if (hello?.k !== 'hello') return end(ses);
+  if (hello?.k !== 'hello' || !$('receive').checked) return;
+  // Intanto può essere iniziata un'altra sessione, o una pausa.
+  if (s || gate.blocked(Date.now())) return sendBox({ ...req, box: done.box }, { k: 'bye' });
+  const ses = begin('host', req.sid);
+  ses.topic = req.topic;
   ses.box = done.box;
   ses.phase = 'asking';
   // Il nome arriva solo quando chi chiama ha confermato il codice: prima non sa con chi parla.
@@ -590,7 +600,7 @@ $('cancel').onclick = () => end(s, { tell: 'bye' });
 $('match').onclick = confirmCode;
 $('receive').onchange = () => {
   gate.reset(); // spegnere e riaccendere toglie anche la pausa
-  if (!$('receive').checked && s?.role === 'host' && s.phase === 'handshake') end(s);
+  if (!$('receive').checked) pending.clear();
   showNet();
 };
 $('accept').onclick = accept;

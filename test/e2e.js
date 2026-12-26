@@ -227,6 +227,53 @@ async function impostore() {
   for (const c of signal.clients) c.end(true);
 }
 
+// Un estraneo lascia a metà le sue richieste: il PC deve restare libero, in entrata e in uscita.
+async function disturbo() {
+  globalThis.window = { mqtt: require('mqtt') };
+  const { Signal, Handshake, newSid, hostTopic, viewerTopic } = await import('../src/ui/link.js');
+  const [host, viewer] = await Promise.all([start('host', 9451), start('viewer', 9452)]);
+  const [number, other] = (await Promise.all([host.text('my-id'), viewer.text('my-id')])).map((x) => x.replace(/ /g, ''));
+  const signal = new Signal(await host.js('window.devisu.info().then((i) => i.brokers)'), () => {});
+
+  // Manda una richiesta e si ferma dopo la risposta. `reveal` completa lo scambio.
+  const halfOpen = async () => {
+    const sid = newSid();
+    const hs = await Handshake.create();
+    const x = { got: [] };
+    let chal;
+    await signal.listen(viewerTopic(sid), async (msg) => {
+      if (msg.t === 'chal') chal = msg;
+      else if (msg.t === 'box' && x.box) x.got.push(await x.box.open(msg));
+    });
+    signal.send(hostTopic(number), { t: 'req', sid, commit: await hs.commit() });
+    await until(() => chal, 8000, 'risposta all\'estraneo');
+    x.reveal = async () => {
+      ({ box: x.box } = await hs.finish('viewer', chal.pub, chal.nonce));
+      signal.send(hostTopic(number), { t: 'reveal', sid, pub: hs.pubText, nonce: hs.nonceText, ...(await x.box.seal({ k: 'hello' })) });
+    };
+    return x;
+  };
+
+  await halfOpen();
+  check('richiesta a metà: si può ancora chiamare', await host.js(`!document.getElementById('connect').disabled`));
+  await dial(host, other);
+  check('la chiamata in uscita arriva', await until(() => viewer.shown('mine-ask'), 8000, 'chiamata in uscita').catch(() => false));
+  await host.click('cancel');
+  await until(() => host.js(`!document.getElementById('connect').disabled`), 12000, 'host libero');
+
+  await sleep(1600);
+  const stranger = await halfOpen();
+  await sleep(1600);
+  await dial(viewer, number);
+  check('una seconda richiesta arriva lo stesso', await until(() => host.shown('mine-ask'), 8000, 'chiamata in entrata').catch(() => false), await viewer.text('error'));
+  const code = await host.text('ask-code');
+  await stranger.reveal();
+  await until(() => stranger.got.length, 8000, 'risposta al ritardatario').catch(() => {});
+  check('chi completa in ritardo viene congedato', stranger.got[0]?.k === 'bye', JSON.stringify(stranger.got));
+  check('e non sostituisce la richiesta in corso', code !== '' && await host.text('ask-code') === code && await viewer.text('calling-code') === code);
+  for (const c of signal.clients) c.end(true);
+}
+
 // Sessioni in sola visione: errori, barra e monitor, senza toccare il puntatore.
 async function visione() {
   const [host, viewer] = await Promise.all([start('host', 9441, ['--inspect=9443']), start('viewer', 9442)]);
@@ -365,7 +412,7 @@ async function sessione() {
 
 const stopAll = () => { for (const p of procs) p.kill(); };
 if (!PART) {
-  Promise.all(['richiesta', 'impostore', 'visione', 'sessione'].map((part) => new Promise((ok) => {
+  Promise.all(['richiesta', 'impostore', 'disturbo', 'visione', 'sessione'].map((part) => new Promise((ok) => {
     const p = spawn(process.execPath, [__filename, ...process.argv.slice(2)], { env: { ...process.env, E2E_PART: part } });
     let out = '';
     p.stdout.on('data', (x) => { out += x; });
@@ -374,7 +421,7 @@ if (!PART) {
   }))).then((codes) => process.exit(codes.some(Boolean) ? 1 : 0));
 } else {
   const limit = setTimeout(() => { console.error('ERRORE oltre 120 secondi'); stopAll(); process.exit(1); }, 120000);
-  ({ richiesta, impostore, visione, sessione })[PART]().catch((e) => { failed++; console.error('ERRORE', e.message); }).finally(async () => {
+  ({ richiesta, impostore, disturbo, visione, sessione })[PART]().catch((e) => { failed++; console.error('ERRORE', e.message); }).finally(async () => {
     clearTimeout(limit);
     stopAll();
     await sleep(1000);

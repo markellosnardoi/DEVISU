@@ -2,6 +2,12 @@
 
 La versione è scritta in basso a destra nella schermata principale.
 
+## 1.2.1 (26 dicembre 2026)
+
+Si collega con la 1.1 e la 1.2.
+
+- Una richiesta lasciata a metà da un estraneo non tiene più occupato il PC: si può chiamare e ricevere lo stesso.
+
 ## 1.2.0 (25 dicembre 2026)
 
 Si collega con la 1.1.
